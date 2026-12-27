@@ -1,0 +1,13 @@
+database/cerebro.db
+exports/training/
+*.bak*
+database/*.db
+logs/
+backups/
+ollama-models/
+
+# Gateway tiene su propio node_modules (no versionar)
+gateway/node_modules/
+.env.caas
+gateway/node_modules/
+.env

@@ -1,0 +1,327 @@
+{
+  "version": 1,
+  "updatedAt": 1798234179042,
+  "intents": {
+    "charla": {
+      "get_weather": {
+        "ok": 9,
+        "fail": 0,
+        "lastAt": 1798178459319
+      },
+      "web_search": {
+        "ok": 65,
+        "fail": 0,
+        "lastAt": 1798183321412
+      },
+      "mapbox_nearby": {
+        "ok": 0,
+        "fail": 3,
+        "lastAt": 1798077250768
+      },
+      "stackexchange_search": {
+        "ok": 1,
+        "fail": 0,
+        "lastAt": 1796519258773
+      }
+    },
+    "unknown": {
+      "get_weather": {
+        "ok": 5,
+        "fail": 10,
+        "lastAt": 1798178459325
+      },
+      "get_news": {
+        "ok": 8,
+        "fail": 0,
+        "lastAt": 1797910185885
+      },
+      "web_search": {
+        "ok": 14,
+        "fail": 0,
+        "lastAt": 1798150392691
+      },
+      "calendar_list_events": {
+        "ok": 0,
+        "fail": 2,
+        "lastAt": 1797900850925
+      }
+    },
+    "pregunta_tecnica": {
+      "stackexchange_search": {
+        "ok": 3,
+        "fail": 0,
+        "lastAt": 1796323425588
+      }
+    },
+    "pregunta_codigo": {
+      "stackexchange_search": {
+        "ok": 9,
+        "fail": 0,
+        "lastAt": 1796519845874
+      }
+    },
+    "pregunta_estado": {
+      "web_search": {
+        "ok": 29,
+        "fail": 0,
+        "lastAt": 1798234179042
+      }
+    },
+    "pregunta_generica": {
+      "web_search": {
+        "ok": 36,
+        "fail": 0,
+        "lastAt": 1798178099052
+      },
+      "get_weather": {
+        "ok": 0,
+        "fail": 9,
+        "lastAt": 1798070677287
+      },
+      "mapbox_nearby": {
+        "ok": 0,
+        "fail": 1,
+        "lastAt": 1797898933703
+      }
+    },
+    "pregunta_precio_cripto": {
+      "crypto_price": {
+        "ok": 0,
+        "fail": 1,
+        "lastAt": 1796299458118
+      }
+    },
+    "pregunta_noticias": {
+      "get_news": {
+        "ok": 5,
+        "fail": 0,
+        "lastAt": 1797910239752
+      }
+    },
+    "pregunta_tiempo_real": {
+      "web_search": {
+        "ok": 2,
+        "fail": 0,
+        "lastAt": 1796299845284
+      }
+    },
+    "tema_trabajo": {
+      "web_search": {
+        "ok": 5,
+        "fail": 0,
+        "lastAt": 1796660628956
+      }
+    },
+    "pregunta_identidad": {
+      "web_search": {
+        "ok": 22,
+        "fail": 0,
+        "lastAt": 1798078478478
+      }
+    },
+    "expresion_alegria": {
+      "web_search": {
+        "ok": 2,
+        "fail": 0,
+        "lastAt": 1798071992290
+      }
+    },
+    "pregunta_definicion": {
+      "wikipedia_summary": {
+        "ok": 0,
+        "fail": 4,
+        "lastAt": 1798150391814
+      }
+    },
+    "tema_estudio": {
+      "web_search": {
+        "ok": 1,
+        "fail": 0,
+        "lastAt": 1796348120537
+      }
+    },
+    "busqueda_web": {
+      "web_search": {
+        "ok": 2,
+        "fail": 0,
+        "lastAt": 1796536410503
+      }
+    },
+    "pregunta_opinion": {
+      "web_search": {
+        "ok": 7,
+        "fail": 0,
+        "lastAt": 1798178370414
+      },
+      "get_weather": {
+        "ok": 0,
+        "fail": 1,
+        "lastAt": 1796405406850
+      }
+    },
+    "solicitud_ayuda": {
+      "web_search": {
+        "ok": 2,
+        "fail": 0,
+        "lastAt": 1796536312600
+      }
+    },
+    "expresion_tristeza": {
+      "web_search": {
+        "ok": 5,
+        "fail": 0,
+        "lastAt": 1798078214633
+      },
+      "mapbox_nearby": {
+        "ok": 0,
+        "fail": 1,
+        "lastAt": 1797898336052
+      }
+    },
+    "decision": {
+      "web_search": {
+        "ok": 1,
+        "fail": 0,
+        "lastAt": 1796661003807
+      }
+    },
+    "pregunta_ubicacion": {
+      "mapbox_reverse": {
+        "ok": 0,
+        "fail": 3,
+        "lastAt": 1798071967191
+      }
+    },
+    "agradecimiento": {
+      "web_search": {
+        "ok": 1,
+        "fail": 0,
+        "lastAt": 1797900592748
+      }
+    },
+    "peticion_agenda": {
+      "calendar_create_event": {
+        "ok": 0,
+        "fail": 1,
+        "lastAt": 1797900850902
+      }
+    },
+    "pregunta_clima": {
+      "get_weather": {
+        "ok": 0,
+        "fail": 2,
+        "lastAt": 1797945883891
+      }
+    },
+    "pregunta_capacidad": {
+      "web_search": {
+        "ok": 3,
+        "fail": 0,
+        "lastAt": 1798072786121
+      }
+    },
+    "tema_relaciones": {
+      "web_search": {
+        "ok": 3,
+        "fail": 0,
+        "lastAt": 1797965028446
+      }
+    },
+    "solicitud_consejo": {
+      "web_search": {
+        "ok": 1,
+        "fail": 0,
+        "lastAt": 1798070399393
+      }
+    },
+    "expresion_confusion": {
+      "web_search": {
+        "ok": 1,
+        "fail": 0,
+        "lastAt": 1798070497591
+      }
+    },
+    "pregunta_matematica": {
+      "math_eval": {
+        "ok": 0,
+        "fail": 1,
+        "lastAt": 1798072079060
+      }
+    },
+    "expresion_ansiedad": {
+      "web_search": {
+        "ok": 1,
+        "fail": 0,
+        "lastAt": 1798149266521
+      }
+    }
+  },
+  "tools": {
+    "get_weather": {
+      "ok": 14,
+      "fail": 22,
+      "latencyEMA": 473.7838252770118,
+      "lastAt": 1798178459325
+    },
+    "stackexchange_search": {
+      "ok": 13,
+      "fail": 0,
+      "latencyEMA": 295.54132312053997,
+      "lastAt": 1796519845874
+    },
+    "web_search": {
+      "ok": 203,
+      "fail": 0,
+      "latencyEMA": 1283.7195968817832,
+      "lastAt": 1798234179042
+    },
+    "crypto_price": {
+      "ok": 0,
+      "fail": 1,
+      "latencyEMA": 1,
+      "lastAt": 1796299458118
+    },
+    "get_news": {
+      "ok": 13,
+      "fail": 0,
+      "latencyEMA": 130.542458237725,
+      "lastAt": 1797910239752
+    },
+    "mapbox_nearby": {
+      "ok": 0,
+      "fail": 5,
+      "latencyEMA": 1.2401,
+      "lastAt": 1798077250768
+    },
+    "wikipedia_summary": {
+      "ok": 0,
+      "fail": 4,
+      "latencyEMA": 543.0909999999999,
+      "lastAt": 1798150391814
+    },
+    "mapbox_reverse": {
+      "ok": 0,
+      "fail": 3,
+      "latencyEMA": 1,
+      "lastAt": 1798071967191
+    },
+    "calendar_create_event": {
+      "ok": 0,
+      "fail": 1,
+      "latencyEMA": 1,
+      "lastAt": 1797900850902
+    },
+    "calendar_list_events": {
+      "ok": 0,
+      "fail": 2,
+      "latencyEMA": 89.6,
+      "lastAt": 1797900850925
+    },
+    "math_eval": {
+      "ok": 0,
+      "fail": 1,
+      "latencyEMA": 1,
+      "lastAt": 1798072079060
+    }
+  }
+}
