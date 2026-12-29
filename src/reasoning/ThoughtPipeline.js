@@ -665,7 +665,7 @@ export class ThoughtPipeline {
     //
     _recordTrainingThought(thought) {
         try {
-            const tc = systemCore.modules.get('trainingCorpus');
+
             if (!tc || typeof tc.recordThought !== 'function') {
                 this.metrics.trainingSkipped++;
                 return;

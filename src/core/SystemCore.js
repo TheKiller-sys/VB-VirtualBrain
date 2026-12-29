@@ -57,10 +57,7 @@
 import fs from 'fs';
 import { TUNING, tuning } from '../config/tuning.js';
 import { internalAI } from '../ai/InternalAI.js';
-import { SNNLanguageModel } from '../ai/SNNLanguageModel.js';
-import { LangNeuralAutoIngest } from '../ai/LangNeuralAutoIngest.js';
 import { MindWanderer } from '../modules/MindWanderer.js';
-import { languageNeuralBridge } from '../ai/LanguageNeuralBridge.js';
 import { homeostaticController } from '../ai/HomeostaticController.js';
 import { selfCore } from './SelfCore.js';
 import { eventBus } from './EventBus.js';
@@ -91,7 +88,6 @@ import '../modules/Dreamspace.js';
 // [V7.7.4] BudgetManager — auto-registrado, pero forzamos import
 // para garantizar que está disponible en initOrder.
 import '../modules/BudgetManager.js';
-import languageSystem from '../modules/LanguageSystem.js';
 import { CuriosityEngine } from '../modules/CuriosityEngine.js';
 import { LearningIntegrator } from '../modules/LearningIntegrator.js';
 import { emotionalStateCenter } from '../modules/EmotionalStateCenter.js';
@@ -197,127 +193,9 @@ export class SystemCore {
 
         this.internalAI = internalAI;
         this.neuralArchitect = internalAI.neuralArchitect;
-        // [SNN-LM V1.0] Modelo de lenguaje sobre spikes
-        try {
-            if (this.neuralArchitect && this.neuralArchitect.substrate && !this.snnLanguageModel) {
-                this.snnLanguageModel = new SNNLanguageModel({
-                    architect: this.neuralArchitect,
-                    substrate: this.neuralArchitect.substrate,
-                });
-                try { emotionalStateCenter.start(); this.modules.set('emotionalStateCenter', emotionalStateCenter); } catch(e) { console.warn('EmotionalStateCenter:', e.message); }
-                    this.modules.set('snnLanguageModel', this.snnLanguageModel);
-                console.log('🧠 SNNLanguageModel registrado (arquitecto=' + !!this.neuralArchitect + ', substrate=' + !!this.neuralArchitect.substrate + ')');
-            }
-        } catch (e) {
-            console.warn('⚠️  SNNLanguageModel no se pudo instanciar:', e.message);
-        }
+        // [LENGUAJE-ELIMINADO] SNNLanguageModel + LangNeuralAutoIngest + autostart retirados.
+        try { emotionalStateCenter.start(); this.modules.set('emotionalStateCenter', emotionalStateCenter); } catch(e) { console.warn('EmotionalStateCenter:', e.message); }
 
-                    // [FIX AUTOSTART v2] LangNeuralAutoIngest en el segundo bloque,
-                    // donde neuralArchitect ya existe. Bloque separado del SNN.
-                    try {
-                        if (!this.langNeuralAutoIngest) {
-                            this.langNeuralAutoIngest = new LangNeuralAutoIngest({
-                                bridge: languageNeuralBridge,
-                            });
-                            this.modules.set('langNeuralAutoIngest', this.langNeuralAutoIngest);
-                            console.log('📚 LangNeuralAutoIngest registrado (post-initializeSystem)');
-                        }
-                    } catch (e) {
-                        console.warn('⚠️  LangNeuralAutoIngest no se pudo instanciar (post-init):', e.message);
-                    }
-
-                    if (this.langNeuralAutoIngest && !this._langAutoStarted) {
-                        this._langAutoStarted = true;
-                        setImmediate(async () => {
-                            const log = (msg) => console.log('[LangNeuralAutoIngest] ' + msg);
-                            const warn = (msg) => console.warn('[LangNeuralAutoIngest] ⚠️ ' + msg);
-                            try {
-                                log('auto-start: iniciando bootstrap');
-                                try {
-                                    const ck = await this.langNeuralAutoIngest.loadCheckpoint();
-                                    log('checkpoint: ' + JSON.stringify(ck));
-                                } catch (e) {
-                                    warn('loadCheckpoint falló: ' + e.message);
-                                }
-                                try {
-                                    const r = { ok: true, skipped: true }; // bootstrap desactivado (safe)
-                                    log('bootstrap completado: ' + JSON.stringify(r));
-                                } catch (e) {
-                                    warn('bootstrap falló: ' + e.message);
-                                }
-                                try {
-                                    const saved = await this.langNeuralAutoIngest.saveCheckpoint();
-                                    log('checkpoint guardado: ' + JSON.stringify(saved));
-                                } catch (e) {
-                                    warn('saveCheckpoint falló: ' + e.message);
-                                }
-                                try {
-                                    if (typeof this.langNeuralAutoIngest.startWatching === 'function') {
-                                        // // // this.langNeuralAutoIngest.startWatching(30000); // DESACTIVADO // DESACTIVADO  // DESACTIVADO POR ALTA CARGA DE CPU
-                                        log('watcher continuo arrancado (30s)');
-                                    }
-                                } catch (e) {
-                                    warn('startWatching falló: ' + e.message);
-                                }
-                            } catch (e) {
-                                warn('auto-start error: ' + (e && e.message ? e.message : String(e)));
-                            }
-                        });
-                    }
-
-        // [LangNeuralAutoIngest V1.0] Ingesta automática del corpus al bridge
-        // [FIX AUTOSTART v2] Bloque separado, fuera del if del SNN.
-        try {
-            if (!this.langNeuralAutoIngest) {
-                this.langNeuralAutoIngest = new LangNeuralAutoIngest({
-                    bridge: languageNeuralBridge,
-                });
-                this.modules.set('langNeuralAutoIngest', this.langNeuralAutoIngest);
-                console.log('📚 LangNeuralAutoIngest registrado');
-            }
-        } catch (e) {
-            console.warn('⚠️  LangNeuralAutoIngest no se pudo instanciar:', e.message);
-        }
-
-        // [FIX AUTOSTART v2] Arrancar bootstrap fuera del if, con flag por proceso.
-        if (this.langNeuralAutoIngest && !this._langAutoStarted) {
-            this._langAutoStarted = true;
-            setImmediate(async () => {
-                const log = (msg) => console.log('[LangNeuralAutoIngest] ' + msg);
-                const warn = (msg) => console.warn('[LangNeuralAutoIngest] ⚠️ ' + msg);
-                try {
-                    log('auto-start: iniciando bootstrap');
-                    try {
-                        const ck = await this.langNeuralAutoIngest.loadCheckpoint();
-                        log('checkpoint: ' + JSON.stringify(ck));
-                    } catch (e) {
-                        warn('loadCheckpoint falló: ' + e.message);
-                    }
-                    try {
-                        const r = { ok: true, skipped: true }; // bootstrap desactivado (safe)
-                        log('bootstrap completado: ' + JSON.stringify(r));
-                    } catch (e) {
-                        warn('bootstrap falló: ' + e.message);
-                    }
-                    try {
-                        const saved = await this.langNeuralAutoIngest.saveCheckpoint();
-                        log('checkpoint guardado: ' + JSON.stringify(saved));
-                    } catch (e) {
-                        warn('saveCheckpoint falló: ' + e.message);
-                    }
-                    try {
-                        if (typeof this.langNeuralAutoIngest.startWatching === 'function') {
-                            // // // this.langNeuralAutoIngest.startWatching(30000); // DESACTIVADO // DESACTIVADO  // DESACTIVADO POR ALTA CARGA DE CPU
-                            log('watcher continuo arrancado (30s)');
-                        }
-                    } catch (e) {
-                        warn('startWatching falló: ' + e.message);
-                    }
-                } catch (e) {
-                    warn('auto-start error: ' + (e && e.message ? e.message : String(e)));
-                }
-            });
-        }
 
         this.neuralSubstrate = null;
 
@@ -1376,33 +1254,7 @@ export class SystemCore {
                 try {
                     this.internalAI.initialize(this.characterConfig);
                     this.neuralArchitect = this.internalAI.neuralArchitect;
-        // [SNN-LM V1.0] Modelo de lenguaje sobre spikes
-        try {
-            if (this.neuralArchitect && this.neuralArchitect.substrate && !this.snnLanguageModel) {
-                this.snnLanguageModel = new SNNLanguageModel({
-                    architect: this.neuralArchitect,
-                    substrate: this.neuralArchitect.substrate,
-                });
-                this.modules.set('snnLanguageModel', this.snnLanguageModel);
-                console.log('🧠 SNNLanguageModel registrado (arquitecto=' + !!this.neuralArchitect + ', substrate=' + !!this.neuralArchitect.substrate + ')');
-                
-                // [FIX] Cargar checkpoint SÍNCRONAMENTE (antes de que el ingest lo sobrescriba)
-                const checkpointPath = '/app/exports/lang-neural/vocab-checkpoint.json';
-                try {
-                    if (fs.existsSync(checkpointPath)) {
-                        const raw = JSON.parse(fs.readFileSync(checkpointPath, 'utf8'));
-                        if (raw.transitions && Array.isArray(raw.transitions)) {
-                            this.snnLanguageModel._transitions = new Map(raw.transitions);
-                            console.log('🧠 SNNLanguageModel: ' + this.snnLanguageModel._transitions.size + ' transiciones cargadas (síncrono)');
-                        }
-                    }
-                } catch (e) {
-                    console.warn('⚠️ SNNLanguageModel: error cargando checkpoint:', e.message);
-                }
-            }
-        } catch (e) {
-            console.warn('⚠️  SNNLanguageModel no se pudo instanciar:', e.message);
-        }
+                    // [LENGUAJE-ELIMINADO] SNNLanguageModel y su checkpoint fueron retirados.
 
                     this.neuralSubstrate = this.neuralArchitect?.substrate || null;
                     if (this.neuralSubstrate) {
@@ -1439,8 +1291,6 @@ export class SystemCore {
         // [FASE 3] LearningIntegrator
         try {
             this.learningIntegrator = new LearningIntegrator(this);
-            this.languageSystem = languageSystem;
-            this.modules.set('languageSystem', this.languageSystem);
             this.modules.set('learningIntegrator', this.learningIntegrator);
             if (this.mindWanderer) this.mindWanderer._learningIntegrator = this.learningIntegrator;
             this.logSystem('🧬 LearningIntegrator registrado (Fase 3)');

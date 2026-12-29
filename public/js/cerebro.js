@@ -55,10 +55,6 @@ const STATE = {
     testHistory: [],
     maxTestHistory: 20,
 
-    trainingData: null,
-    trainingExamples: [],
-    trainingExportInFlight: false,
-
     pendingImages: [],
     maxPendingImages: 8,
     maxImageDimension: 1024,
@@ -74,12 +70,6 @@ const SCRIPTS_STATE = {
     streamEventSource: null,
     runningCount: 0,
     selectedScript: null,
-};
-
-const TRAINING_STATE = {
-    lastFetchAt: 0,
-    lastStats: null,
-    examplesFetched: 0,
 };
 
 const LOCATION_STATE = {
@@ -527,7 +517,6 @@ function applyAll(data) {
     applySelfCore(data);
     applyIniciativa(data, mods);
 
-    updateTrainingBadge(data);
     updateLocationTabBadge();
 
     // [FIX V7.5.4] Renderizar la curiosidad con los datos reales de /api/state
@@ -1535,204 +1524,7 @@ function applyIniciativa(data, mods) {
     renderKV($id('init-voice'), { 'enabled': voice.enabled, 'callsThisHour': voice.budget?.callsThisHour, 'maxPerHour': voice.budget?.maxPerHour, 'attempted': voice.stats?.attempted, 'succeeded': voice.stats?.succeeded });
 }
 
-// ============================================================
-// 22. TRAINING
-// ============================================================
-function updateTrainingBadge(data) {
-    const badge = $id('training-tab-badge');
-    if (!badge) return;
-    const stats = data?.training || data?.state?.training || null;
-    const total = stats?.totalExamples ?? 0;
-    badge.textContent = total > 999 ? `${(total / 1000).toFixed(1)}k` : String(total);
-}
 
-async function fetchTrainingStats() {
-    try {
-        const r = await fetchWithTimeout('/api/training/stats', {}, 8000);
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        const data = await r.json();
-        if (!data.success) throw new Error(data.error || 'sin success');
-        STATE.trainingData = data;
-        TRAINING_STATE.lastStats = data;
-        TRAINING_STATE.lastFetchAt = Date.now();
-        applyTrainingStats(data);
-    } catch (err) {
-        console.warn('fetchTrainingStats error:', err.message);
-    }
-}
-
-async function fetchTrainingExamples() {
-    const container = $id('training-examples');
-    if (!container) return;
-    const kind = $id('training-filter-kind')?.value || '';
-    const limit = parseInt($id('training-filter-limit')?.value || '50', 10);
-    let url = `/api/training/examples?limit=${limit}`;
-    if (kind) url += `&kind=${encodeURIComponent(kind)}`;
-
-    container.innerHTML = '<div class="empty">Cargando ejemplos…</div>';
-
-    try {
-        const r = await fetchWithTimeout(url, {}, 10000);
-        if (!r.ok) { if (r.status === 401 || r.status === 403) { container.innerHTML = '<div class="empty">🔒 Necesitas ADMIN_TOKEN para ver los ejemplos. Guárdalo en el panel Admin.</div>'; return; } throw new Error('HTTP ' + r.status); }
-        const data = await r.json();
-        if (!data.success) throw new Error(data.error || 'sin success');
-        STATE.trainingExamples = data.examples || [];
-        TRAINING_STATE.examplesFetched = STATE.trainingExamples.length;
-        renderTrainingExamples(STATE.trainingExamples);
-    } catch (err) {
-        container.innerHTML = `<div class="empty">Error al cargar ejemplos: ${escapeHtml(err.message)}</div>`;
-    }
-}
-
-function renderTrainingExamples(examples) {
-    const container = $id('training-examples');
-    if (!container) return;
-    const countEl = $id('training-examples-count');
-    if (countEl) countEl.textContent = examples.length;
-
-    if (examples.length === 0) { container.innerHTML = '<div class="empty">Sin ejemplos todavía. Interactúa con el chat o activa el ThoughtPipeline para generar datos.</div>'; return; }
-
-    const html = examples.map(ex => {
-        const kind = ex.kind || 'unknown';
-        const kindClass = kind;
-        const kindLabel = { 'llm_response': 'LLM', 'composer_response': 'Composer', 'thought': 'Thought' }[kind] || kind;
-        const ts = ex.ts ? timeAgo(ex.ts) : '—';
-        const outputText = String(ex.output || '').substring(0, 400);
-        const inputText = String(ex.userMessage || '').substring(0, 200);
-        const outputTruncated = (ex.output || '').length > 400;
-        const inputTruncated = (ex.userMessage || '').length > 200;
-
-        const metaChips = [];
-        if (ex.mode) metaChips.push(`<span class="ex-meta-chip">${escapeHtml(ex.mode)}</span>`);
-        if (ex.register && ex.register !== 'neutral') metaChips.push(`<span class="ex-meta-chip">${escapeHtml(ex.register)}</span>`);
-        if (ex.intent) metaChips.push(`<span class="ex-meta-chip">${escapeHtml(ex.intent)}</span>`);
-        if (typeof ex.sentiment === 'number' && ex.sentiment !== 0) metaChips.push(`<span class="ex-meta-chip">sent ${ex.sentiment.toFixed(2)}</span>`);
-        if (typeof ex.intensity === 'number') metaChips.push(`<span class="ex-meta-chip">int ${ex.intensity.toFixed(2)}</span>`);
-
-        const dupFlag = ex.duplicate ? '<span class="ex-duplicate-flag">DUPLICADO</span>' : '';
-        const idShort = ex.id ? `<span class="ex-id">${escapeHtml(String(ex.id).slice(-10))}</span>` : '';
-        const body = [];
-        if (inputText) body.push(`<div class="ex-input">${escapeHtml(inputText)}${inputTruncated ? '…' : ''}</div>`);
-        if (outputText) body.push(`<div class="ex-output">${escapeHtml(outputText)}${outputTruncated ? '…' : ''}</div>`);
-
-        return `<div class="training-example ${kindClass}"><div class="ex-header"><span class="ex-kind-badge">${escapeHtml(kindLabel)}</span><span>${escapeHtml(ts)}</span>${metaChips.join('')}${dupFlag}${idShort}</div>${body.join('')}${outputTruncated ? '<div class="ex-truncated">(output truncado en vista — el JSONL contiene el texto completo)</div>' : ''}</div>`;
-    }).join('');
-
-    container.innerHTML = html;
-}
-
-function applyTrainingStats(data) {
-    const corpus = data.corpus || {};
-    const style = data.style || {};
-
-    const statsEl = $id('training-stats');
-    if (statsEl) {
-        const tiles = [
-            { n: corpus.totalExamples ?? 0, l: 'Ejemplos totales', c: 'cyan' },
-            { n: `${corpus.fileMB ?? 0}MB`, l: 'Tamaño corpus', c: 'violet' },
-            { n: corpus.bufferSize ?? 0, l: 'Buffer actual', c: 'gold' },
-            { n: corpus.bufferMax ?? 0, l: 'Buffer máx', c: 'orange' },
-            { n: corpus.rotations ?? 0, l: 'Rotaciones', c: '' },
-            { n: corpus.hashCacheSize ?? 0, l: 'Hash cache', c: 'cyan' },
-        ];
-        renderStatTiles(statsEl, tiles);
-    }
-
-    const updEl = $id('training-updated');
-    if (updEl) updEl.textContent = new Date().toLocaleTimeString();
-
-    renderKV($id('training-by-kind'), corpus.byKind || {}, { bars: false });
-    renderKV($id('training-by-source'), corpus.bySource || {});
-    renderKV($id('training-by-mode'), corpus.byMode || {});
-
-    const byQuality = corpus.byQuality || {};
-    renderKV($id('training-by-quality'), { 'good': byQuality.good ?? 0, 'bad': byQuality.bad ?? 0, 'unmarked': byQuality.unmarked ?? 0 });
-
-    if ($id('training-style-count')) $id('training-style-count').textContent = style.totalMined ?? 0;
-
-    renderKV($id('training-style-stats'), {
-        'ejemplos minados': style.totalMined ?? 0, 'avg output chars': style.avgOutputChars ?? 0,
-        'avg sentence count': style.avgSentenceCount ?? 0, 'register dominante': style.dominantRegister || '—',
-        'openings únicos': style.counters?.openings ?? 0, 'closings únicos': style.counters?.closings ?? 0, 'connectors únicos': style.counters?.connectors ?? 0,
-    });
-
-    renderChips($id('training-style-openings'), (style.topOpenings || []).map(o => o.text || o), 'cyan');
-    renderChips($id('training-style-closings'), (style.topClosings || []).map(o => o.text || o), 'violet');
-    renderChips($id('training-style-connectors'), (style.topConnectors || []).map(o => o.text || o), 'gold');
-
-    updateTrainingBadge({ training: corpus });
-}
-
-function downloadRawCorpus() {
-    const url = `/api/training/download?t=${Date.now()}`;
-    const a = document.createElement('a');
-    a.href = url; a.download = ''; document.body.appendChild(a); a.click(); a.remove();
-    const statusEl = $id('training-export-status');
-    if (statusEl) { statusEl.className = 'success'; statusEl.textContent = '⬇️ Descarga iniciada. Si el navegador no la empieza, revisa que exista corpus.jsonl.'; }
-}
-
-async function exportTrainingCorpus() {
-    if (STATE.trainingExportInFlight) return;
-    STATE.trainingExportInFlight = true;
-
-    const format = $id('training-export-format')?.value || 'jsonl';
-    const onlyGood = $id('training-export-onlygood')?.checked || false;
-    const max = parseInt($id('training-export-max')?.value || '100000', 10);
-    const statusEl = $id('training-export-status');
-    const linkWrap = $id('training-export-link-wrapper');
-    const linkEl = $id('training-export-link');
-    const btn = $id('training-export-btn');
-
-    if (btn) btn.disabled = true;
-    if (linkWrap) linkWrap.style.display = 'none';
-    if (statusEl) { statusEl.className = 'working'; statusEl.textContent = `⏳ Generando export en formato ${format}${onlyGood ? ' (solo good)' : ''}…`; }
-
-    try {
-        const url = `/api/training/export?format=${encodeURIComponent(format)}&onlyGood=${onlyGood ? '1' : '0'}&max=${max}`;
-        const r = await fetchWithTimeout(url, { method: 'GET', headers: adminHeaders() }, 120000);
-        if (!r.ok) { if (r.status === 401 || r.status === 403) throw new Error('Necesitas ADMIN_TOKEN. Guárdalo en el panel Admin.'); throw new Error('HTTP ' + r.status); }
-        const data = await r.json();
-        if (!data.success) throw new Error(data.error || 'sin success');
-        const filename = data.filename || (data.path ? data.path.split('/').pop() : null);
-
-        if (statusEl) { statusEl.className = 'success'; statusEl.textContent = `✅ Export generado · formato=${data.format} · ${data.count} ejemplos` + (data.onlyGood ? ' (solo good)' : '') + (filename ? ` · archivo=${filename}` : ''); }
-        if (filename && linkEl && linkWrap) { linkEl.href = `/api/training/download-export/${encodeURIComponent(filename)}`; linkEl.textContent = `⬇️ ${filename}`; linkEl.setAttribute('download', filename); linkWrap.style.display = 'block'; }
-        fetchTrainingStats();
-    } catch (err) {
-        if (statusEl) { statusEl.className = 'error'; statusEl.textContent = `❌ Error al exportar: ${err.message}`; }
-    } finally {
-        STATE.trainingExportInFlight = false;
-        if (btn) btn.disabled = false;
-    }
-}
-
-async function flushTrainingCorpus() {
-    const statusEl = $id('training-export-status');
-    try {
-        if (statusEl) { statusEl.className = 'working'; statusEl.textContent = '⏳ Forzando flush del buffer…'; }
-        const r = await fetchWithTimeout('/api/training/flush', { method: 'POST', headers: adminHeaders() }, 15000);
-        const data = await r.json();
-        if (data.success) { if (statusEl) { statusEl.className = 'success'; statusEl.textContent = `✅ Flush completado · ${data.stats?.totalExamples ?? 0} ejemplos totales`; } fetchTrainingStats(); }
-        else { if (statusEl) { statusEl.className = 'error'; statusEl.textContent = `❌ Error: ${data.error || 'desconocido'}`; } }
-    } catch (err) {
-        if (statusEl) { statusEl.className = 'error'; statusEl.textContent = `❌ Error: ${err.message}`; }
-    }
-}
-
-function initTrainingPanel() {
-    const refresh = $id('training-refresh');
-    if (refresh) refresh.addEventListener('click', () => { fetchTrainingStats(); fetchTrainingExamples(); });
-    const flush = $id('training-flush');
-    if (flush) flush.addEventListener('click', flushTrainingCorpus);
-    const filterKind = $id('training-filter-kind');
-    if (filterKind) filterKind.addEventListener('change', fetchTrainingExamples);
-    const filterLimit = $id('training-filter-limit');
-    if (filterLimit) filterLimit.addEventListener('change', fetchTrainingExamples);
-    const downloadRaw = $id('training-download-raw');
-    if (downloadRaw) downloadRaw.addEventListener('click', downloadRawCorpus);
-    const exportBtn = $id('training-export-btn');
-    if (exportBtn) exportBtn.addEventListener('click', exportTrainingCorpus);
-}
 
 // ============================================================
 // 23. TESTS
@@ -2097,7 +1889,6 @@ function activateTab(name) {
     if (name === 'vida') { try { fetchLife(); } catch (_) {} }
     if (name === 'tests') { try { applyTestsInfo(); renderTestHistory(); } catch (_) {} }
     if (name === 'scripts') { try { fetchScriptsList(); fetchScriptsJobs(); } catch (_) {} }
-    if (name === 'training') { try { fetchTrainingStats(); fetchTrainingExamples(); } catch (_) {} }
     if (name === 'ubicacion') { try { fetchLocationState(); fetchCuriosityState(); } catch (_) {} }
 }
 
@@ -2610,7 +2401,6 @@ function init() {
     const clearHistory = $id('tests-history-clear'); if (clearHistory) clearHistory.addEventListener('click', () => { STATE.testHistory = []; renderTestHistory(); });
 
     initScriptsPanel();
-    initTrainingPanel();
     wireLocationPanel();
     connectInitiativeStream();
 
@@ -2633,7 +2423,6 @@ function init() {
     setInterval(() => { if (getAdminToken()) refreshAdminData(); }, 8000);
     setTimeout(connectStream, 1000);
     setInterval(updateStalenessIndicator, 3000);
-    setInterval(() => { if (STATE.currentTab === 'training') fetchTrainingStats(); }, 15000);
     setInterval(() => { if (STATE.currentTab === 'ubicacion') { fetchLocationState(); fetchCuriosityState(); } }, 15000);
     setInterval(() => { if (LOCATION_STATE.lastConsent?.granted) renderLocationDebugPanel(); }, 5000);
 

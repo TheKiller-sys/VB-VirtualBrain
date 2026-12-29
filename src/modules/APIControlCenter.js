@@ -40,7 +40,6 @@
 //   emergencyProtocol.
 
 import { systemCore } from '../core/SystemCore.js';
-import { languageNeuralBridge } from '../ai/LanguageNeuralBridge.js';
 import { tuning } from '../config/tuning.js';
 
 // Máximo de caracteres de un resultado que se le pasa al LLM.

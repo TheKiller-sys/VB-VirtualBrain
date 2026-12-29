@@ -73,6 +73,21 @@
 // CAMBIOS V2.3 (conservados): tonic inhibition, sleep mode, E/I
 //   cacheado, homeostasis asimétrica, noise clamp, watchdog interno.
 
+import { SynapseModel, RECEPTOR } from '../neural/SynapseModel.js';
+import { PlasticityEngine } from '../neural/PlasticityEngine.js';
+import { NeuromodField } from '../neural/NeuromodField.js';
+import { LFPRecorder } from '../neural/LFPRecorder.js';
+import { EngramStore } from '../neural/EngramStore.js';
+import { EnergyBudget, Astrocyte } from '../neural/Metabolism.js';
+import { BumpAttractor } from '../neural/AttractorWM.js';
+
+/** Lee un override numérico de entorno (calibración sin tocar código). */
+function numberFromEnvLocal(name, fallback) {
+    const raw = typeof process !== 'undefined' ? process.env?.[name] : undefined;
+    const n = raw === undefined ? NaN : Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
 export const NEURON_TYPES = Object.freeze({
     RS:  { id: 0, name: 'Regular Spiking',     a: 0.02,  b: 0.20,  c: -65, d: 8,   inhib: false, desc: 'Excitatoria cortical principal' },
     IB:  { id: 1, name: 'Intrinsically Bursting', a: 0.02, b: 0.20, c: -55, d: 4,   inhib: false, desc: 'Excitatoria con bursts' },
@@ -471,6 +486,10 @@ export class NeuralSubstrate {
         };
 
         this.tick = 0;
+        // [F0] Tiempo simulado en ms reales: tick * dt. Lo mantiene step().
+        // Antes no existía y todo el código razonaba en "ticks" asumiendo
+        // que 1 tick = 1 ms, cuando en realidad eran ~25 ms.
+        this.simTimeMs = 0;
         this.totalSpikes = 0;
         this.peakSpikeRate = 0;
         // [NUEVO V2.7] Tracking de silencio global
@@ -520,6 +539,145 @@ export class NeuralSubstrate {
         this.experiential = new ExperientialTracker(this.maxNeurons);
         this.oscillationDirector = new OscillationDirector();
         this.substrateMemory = new SubstrateMemory();
+
+        // ============================================================
+        // [F1] MODELO DE CONDUCTANCIA (AMPA/NMDA/GABA_A/GABA_B)
+        // ============================================================
+        // Sustituye la inyección de corriente (v += w·5) por la ley de
+        // Ohm sobre la membrana: I = g·(E_rev − v). Ver
+        // src/neural/SynapseModel.js para la justificación completa.
+        this.synapseModel = new SynapseModel(this.maxNeurons);
+
+        // ============================================================
+        // [F3] MOTOR DE PLASTICIDAD (BCM + tripleta + iSTDP)
+        // ============================================================
+        this.plasticity = new PlasticityEngine({
+            maxNeurons: this.maxNeurons,
+            maxSynapses: this.maxSynapses,
+        });
+
+        /** Receptor de cada sinapsis (RECEPTOR.*), fijado en _indexSynapse. */
+        this.synReceptor = new Uint8Array(this.maxSynapses);
+
+        // ============================================================
+        // [F1-BUG] COLA DE ENTREGA EVENT-DRIVEN
+        // ============================================================
+        // El `delayBuffer` original tiene un defecto estructural: se
+        // llena SOLO dentro de createSynapse/createSynapsesBulk, y
+        // `_propagateDelays()` vacía el slot que procesa
+        // (`this.delayBuffer[nextSlot].count = 0`). Resultado: cada
+        // sinapsis se entrega como mucho UNA vez, y a los
+        // MAX_DELAY_SLOTS (32) ticks el buffer queda vacío → la red
+        // deja de transmitir por completo. Eso es lo que obligaba a
+        // mantener 8 mecanismos de rescate para que el sustrato no
+        // se muriera.
+        //
+        // Aquí: cuando una neurona dispara, se PROGRAMAN sus sinapsis
+        // en el slot (tick + delay) % RING. Cada tick se entrega el
+        // slot correspondiente. Es O(disparos × abanico), no O(sinapsis).
+        this._pendRing = [];
+        for (let i = 0; i < MAX_DELAY_SLOTS; i++) {
+            this._pendRing.push({ arr: new Int32Array(0), count: 0, cap: 0 });
+        }
+        this._pendingScheduled = 0;
+        this._pendingDelivered = 0;
+
+        // [F2] Rescates homeostáticos legacy: DESACTIVADOS.
+        // El audit los identificó como deuda técnica que ocultaba la
+        // falta de conductancia, iSTDP y plasticidad intrínseca.
+        // Ahora la estabilidad la dan el propio modelo.
+        this._legacyRescues = false;
+
+        // ============================================================
+        // [F2] PLASTICIDAD INTRÍNSECA (umbral adaptativo lento)
+        // ============================================================
+        // Mecanismo #2 de los 3 legítimos (los otros: iSTDP en
+        // PlasticityEngine y synaptic scaling). NO es un rescate:
+        // no resetea voltajes ni detecta "coma". Es un sesgo de
+        // corriente por neurona que se mueve GRADUALMENTE según el
+        // error de tasa:
+        //
+        //     I_i  ← I_i + η · (r_i − r*) · Δt
+        //
+        // Si una neurona dispara por encima de r* el sesgo se vuelve
+        // negativo (hiperpolarizante); si dispara poco, positivo.
+        // Es la adaptación del umbral de disparo (intrinsic plasticity,
+        // Turrigiano & Nelson 2004; O'Leary et al. 2010).
+        this.ipBias = new Float32Array(this.maxNeurons);      // mV/ms
+        this._instRate = new Float32Array(this.maxNeurons);   // EMA spikes/tick
+        this._ipTargetHz = numberFromEnvLocal('NEURO_IP_TARGET_HZ', 3.0);
+        this._ipEta = numberFromEnvLocal('NEURO_IP_ETA', 0.5);
+        this._ipMin = -25;
+        this._ipMax = 25;
+        this._ipUpdates = 0;
+
+        // Última corriente sináptica calculada (diagnóstico).
+        this._lastSynapticCurrent = null;
+        this._lastSynCurrentNorm = 0;
+
+        // ============================================================
+        // [F4] CAMPO NEUROMODULADOR POR RECEPTOR
+        // ============================================================
+        // Sustituye la lectura plana de `this.modulators.dopamina > 0.6`
+        // por ocupación de receptor (Hill) con especificidad regional
+        // y separación tónica/fásica.
+        this.neuromodField = new NeuromodField();
+        this._nmUpdateAccumMs = 0;
+        this._popOfNeuron = null;   // cache nombre-población por neurona
+
+        // ============================================================
+        // [F5] REGISTRADOR DE LFP (PSD / PAC / bandas reales)
+        // ============================================================
+        // Sustituye a OscillationDirector, que muestreaba la TASA de
+        // disparo cada 10 ticks y hacía autocorrelación suponiendo
+        // 1 muestra = 1 ms. Con eso la frecuencia de muestreo real
+        // era ~4 Hz → los ritmos alpha/beta/gamma eran aliasing, no
+        // oscilaciones. Aquí se registra la SUMA DE CORRIENTES
+        // SINÁPTICAS a 1 kHz (que es lo que mide un electrodo) y se
+        // calcula el espectro con FFT.
+        this.lfpRecorder = new LFPRecorder({ fsHz: 1000, windowSec: 0.5 });
+        this._lfpAccumMs = 0;
+
+        // ============================================================
+        // [F6] ENGRAMAS REALES + REPLAY SWR
+        // ============================================================
+        // Sustituye al BiographicalReplayer por hash: aquí el engrama
+        // son las neuronas CA3/CA1 que REALMENTE dispararon, y el
+        // replay despolariza CA3 en el orden original comprimido.
+        this.engramStore = new EngramStore({ maxEngrams: 64 });
+
+        // [§NEW-BURST] Ráfaga de la sharp wave.
+        // Medido: con la sharp wave a 1 disparo/neurona, CA1 recibía
+        // I = 1.707 mV/ms y el umbral empírico de CA1 es I ≈ 3 (con
+        // ipBias real 0.30 y v_eq = −70.0). Faltaba 1.8×.
+        // Causa: STP deprecia la entrega (u·x ≈ 0.23) y cada CA3 solo
+        // disparaba UNA vez. Un ripple real hace que las piramidales de
+        // CA3 disparen 2-3 espigas a 150-250 Hz durante la sharp wave
+        // (Buzsáki). Con 3 espigas separadas ~6 ms el u·x acumulado
+        // sube ~2.2× → I ≈ 3.7 → CA1 cruza el umbral.
+        this._swrBurstCount = Math.max(1, Number(process.env.NEURO_SWR_BURST ?? 3));
+        this._swrBurstMs = Math.max(1, Number(process.env.NEURO_SWR_BURST_MS ?? 6));
+        this._swrPending = [];
+
+        // ============================================================
+        // [F7] ENERGÍA (ATP) + ASTROCITOS
+        // ============================================================
+        // El único límite del sistema era RAM/CPU. En biología el
+        // coste energético es lo que impone el sparse coding: cuando
+        // el ATP cae por debajo del 20 % el umbral sube y la red se
+        // vuelve más dispersa sin necesidad de rescates.
+        this.energyBudget = new EnergyBudget({ capacity: 1000 });
+        this.astrocyte = new Astrocyte({ uptakeRate: 0.15, spilloverRate: 0.05 });
+
+        // ============================================================
+        // [F7] MEMORIA DE TRABAJO COMO BUMP ATTRACTOR
+        // ============================================================
+        // WorkingMemory2 es un almacén de slots SIMBÓLICOS sin
+        // interfaz con el sustrato (audit F11). Este campo atractor
+        // de anillo aporta la PERSISTENCIA neural: un bump que se
+        // sostiene por recurrencia excitatoria. WM2 pone la
+        // estructura (15 tipos de slot); esto pone la memoria.
+        this.bumpWM = new BumpAttractor({ size: 64, sigma: 6, J: 2.2 });
     }
 
     setSleepMode(active) {
@@ -660,6 +818,25 @@ export class NeuralSubstrate {
             this.synBySrc.set(src, srcArr);
         }
         srcArr.push(synIdx);
+
+        // [F1] Asignar receptor. La Ley de Dale se respeta: el receptor
+        // lo decide el tipo presináptico, no el signo del peso.
+        //   · inhibitorias FS        → GABA_A (rápida, τ=6 ms)
+        //   · inhibitorias LTS / RE  → GABA_B (lenta, τ=150 ms)
+        //   · excitatorias           → AMPA (80 %) / NMDA (20 %)
+        // La proporción AMPA/NMDA se sortea una vez al crear, así que
+        // cada sinapsis mantiene su receptor toda la vida.
+        if (this.synReceptor) {
+            const isInhib = this.synIsInhib[synIdx] === 1;
+            let rec;
+            if (isInhib) {
+                const st = this.type[src];        // 3=FS, 4=LTS, 6=RE
+                rec = (st === 4 || st === 6) ? RECEPTOR.GABA_B : RECEPTOR.GABA_A;
+            } else {
+                rec = this._rand() < 0.20 ? RECEPTOR.NMDA : RECEPTOR.AMPA;
+            }
+            this.synReceptor[synIdx] = rec;
+        }
     }
 
     _rebuildSynapticIndex() {
@@ -853,6 +1030,9 @@ export class NeuralSubstrate {
 
     step(externalInput = null, externalInputByNeuron = null) {
         this.tick++;
+        // [F0] tiempo simulado en ms reales (el reloj de NeuralArchitect
+        // controla cuántos de estos ticks se ejecutan por govern)
+        this.simTimeMs = this.tick * this.dt;
         this.substrateMemory.setTick(this.tick);
         this.spikesPrevious = this.spikesCurrent;
         this.spikesCurrent = [];
@@ -883,7 +1063,10 @@ export class NeuralSubstrate {
         const { noiseAmp, noiseBias } = this._computeNoiseParams();
         if (noiseBias > 0) this._noiseCompensations++;
 
-        const tonicInhibition = this._computeTonicInhibition();
+        // [F2] Inhibición tónica global = parche que simulaba las
+        // interneuronas. Con conductancia real (F1) las FS/LTS ya
+        // inhiben de verdad, así que el shunt se apaga.
+        const tonicInhibition = this._legacyRescues ? this._computeTonicInhibition() : 0;
         if (tonicInhibition > 0.001) {
             this._tonicInhibitionApplications++;
             this._tonicInhibitionTotal += tonicInhibition;
@@ -921,6 +1104,19 @@ export class NeuralSubstrate {
 // -------- 2. BUCLE COMBINADO --------
         let totalSpikes = this.totalSpikes;
 
+        // [F1-BUG] Entregar las sinapsis cuyo delay vence en este tick.
+        // Sin esto, las conductancias nunca se acumularían (el antiguo
+        // delayBuffer dejaba de entregar a los 32 ticks).
+        this._deliverDueSynapses();
+
+        // [F1] Corriente sináptica por CONDUCTANCIA: I = Σ g_r·(E_r − v).
+        // Se calcula ANTES del bucle y decae las conductancias.
+        // El bucle antiguo hacía v[dst] += w·5 (una inyección de voltaje
+        // instantánea); esto es la ley de Ohm sobre la membrana.
+        const I_syn = this.synapseModel
+            ? this.synapseModel.computeAndDecay(v, n, dt)
+            : null;
+
         for (let i = 0; i < n; i++) {
             if (alive[i] === 0) continue;
 
@@ -936,7 +1132,13 @@ export class NeuralSubstrate {
             const ai = a[i];
             const bi = b[i];
 
-            const dV = (0.04 * vi * vi + 5 * vi + 140 - ui) * dt - noiseBias;
+            // [F1] + I_syn[i] en vez de la inyección directa de voltaje
+            // [F2] + ipBias[i]: sesgo adaptativo lento (plasticidad
+            // intrínseca). Sustituye a los rescates de voltaje.
+            const dV = (0.04 * vi * vi + 5 * vi + 140 - ui
+                + (I_syn ? I_syn[i] : 0)
+                + this.ipBias[i]
+                - (this._metabolicBoost || 0)) * dt - noiseBias;
             const dU = ai * (bi * vi - ui) * dt;
 
             let newV = vi + dV;
@@ -960,6 +1162,8 @@ export class NeuralSubstrate {
                 lastSpikeTick[i] = tick;
                 spikeCount[i]++;
                 totalSpikes++;
+                // [§4] STP: el disparo consume recurso vesicular (u, x)
+                if (this.synapseModel) this.synapseModel.onSpike(i);
                 spikesCurrent.push(i);
             }
 
@@ -990,7 +1194,8 @@ export class NeuralSubstrate {
         }
 
         // -------- 3. PROPAGAR SINAPSIS --------
-        this._propagateDelays();
+        // [F1-BUG] Programar las sinapsis de los disparos de este tick.
+        this._scheduleSpikeDeliveries();
 
         // -------- 4. STDP causal --------
         const stdpResult = this._applySTDP();
@@ -1003,13 +1208,16 @@ export class NeuralSubstrate {
 
         // [NUEVO] Pruning sináptico automático: si > 85% capacidad,
         // podar 5% cada 100 ticks. Libera RAM + desbloquea STDP.
-        if (this.nSynapses > this.maxSynapses * 0.85 && this.tick % 100 === 0) {
+        if (this.nSynapses > this.maxSynapses * 0.85 && this._msCadence(100)) {
             try { this._pruneWeakSynapses(0.05); } catch (e) {
                 console.error('[Pruning] ERROR:', e.message);
             }
         }
 
         // -------- 5. DECAY DE TRAZAS --------
+        // [F3] Las trazas viven ahora en PlasticityEngine (r1/r2/o1/o2
+        // + thetaM de BCM). Este bucle mantiene además preTrace/postTrace
+        // que otros módulos (diagnóstico) pueden leer.
         const decayPre = Math.exp(-dt / TAU_STDP_PRE);
         const decayPost = Math.exp(-dt / TAU_STDP_POST);
         for (let i = 0; i < n; i++) {
@@ -1017,8 +1225,249 @@ export class NeuralSubstrate {
             postTrace[i] *= decayPost;
         }
 
+        // [F3] Registrar los disparos en el motor y decaer sus trazas.
+        if (this.plasticity) {
+            for (let si = 0; si < spikesCurrent.length; si++) {
+                this.plasticity.onSpike(spikesCurrent[si]);
+            }
+            this.plasticity.tickDecay(this, dt);
+        }
+
+        // [F1] Fotografía de la corriente sináptica (diagnóstico).
+        // Norma L1 sobre las neuronas vivas → "cuánta corriente circula".
+        if (I_syn) {
+            let s = 0;
+            let signed = 0;
+            for (let i = 0; i < n; i++) {
+                const c = I_syn[i];
+                s += c < 0 ? -c : c;
+                signed += c;
+            }
+            this._lastSynCurrentNorm = n > 0 ? s / n : 0;
+
+            // [F7] ENERGÍA: ATP gastado por spikes y eventos sinápticos.
+            // Si cae por debajo del 20 % el umbral sube (adaptación
+            // metabólica) → la red se vuelve dispersa sola.
+            // OJO: hay que pasar el DELTA de entregas de este tick, no
+            // el acumulado total (8.6M) → eso dio boost 100 mV/ms y
+            // apagó la red (medido: 0.00 Hz).
+            if (this.energyBudget) {
+                const totalDel = this.synapseModel ? this.synapseModel.deliveries : 0;
+                const deltaDel = totalDel - (this._lastDeliveries || 0);
+                this._lastDeliveries = totalDel;
+                const boost = this.energyBudget.tick(
+                    spikesCurrent.length,
+                    n,
+                    deltaDel,
+                    dt
+                );
+                this._metabolicBoost = boost;
+            }
+            // [F7] astrocito: liberación + recaptación de glutamato.
+            // Cada spike excitatorio libera glutamato en su región; el
+            // astrocito lo recaptura y el spillover genera gliotransmisor.
+            if (this.astrocyte) {
+                const n2p = this._neuronToPop;
+                for (let si = 0; si < spikesCurrent.length; si++) {
+                    const idx = spikesCurrent[si];
+                    if (this.isInhibitory[idx]) continue;
+                    const region = n2p ? n2p[idx] : null;
+                    if (region) this.astrocyte.release(region, 0.05);
+                }
+                this.astrocyte.step(dt);
+            }
+
+            // [F7] memoria de trabajo como bump attractor (persistencia)
+            if (this.bumpWM) this.bumpWM.step(dt);
+
+            // [F5] análisis del LFP cada 500 ms simulados (ventana llena)
+            if (this.lfpRecorder) {
+                this._lfpAccumMs = (this._lfpAccumMs || 0) + dt;
+                if (this._lfpAccumMs >= 500) {
+                    this._lfpAccumMs = 0;
+                    const spec = this.lfpRecorder.analyze();
+                    if (spec) this.oscillationDirector.band = spec.dominant;
+                }
+            }
+
+            // [F5] LFP = suma CON SIGNO de las corrientes sinápticas.
+            // Es lo que mediría un electrodo extracelular: la corriente
+            // neta que entra y sale del conjunto de neuronas.
+            // Se registra a 1 muestra por tick (= 1 kHz con dt=1 ms).
+            if (this.lfpRecorder) this.lfpRecorder.record(signed);
+        }
+
         // -------- 6. ACTUALIZAR ACTIVIDAD --------
         this._updateActivity();
+
+        // -------- 5a. [F6] CAPTURA DE ENGRAMAS --------
+        // Un engrama son las neuronas CA3/CA1 que REALMENTE dispararon
+        // en una ventana. Se acumulan por ventana de 500 ms y se
+        // captura el patrón (no un hash: el disparo observado).
+        if (this.engramStore) {
+            // [FIX] Las claves deben coincidir con las que espera
+            // EngramStore.capture(): hippocampus_ca3 / hippocampus_ca1.
+            // Pasando {ca3,ca1} la captura devolvía null siempre
+            // (medido: acc 855/1197 pero engrams=0).
+            this._engramAcc = this._engramAcc || { hippocampus_ca3: [], hippocampus_ca1: [] };
+            const pCa3 = this.populations.get('hippocampus_ca3');
+            const pCa1 = this.populations.get('hippocampus_ca1');
+            if (pCa3 && pCa1) {
+                for (let si = 0; si < spikesCurrent.length; si++) {
+                    const idx = spikesCurrent[si];
+                    if (idx >= pCa3.start && idx < pCa3.end) this._engramAcc.hippocampus_ca3.push(idx);
+                    else if (idx >= pCa1.start && idx < pCa1.end) this._engramAcc.hippocampus_ca1.push(idx);
+                }
+                this._engramAccMs = (this._engramAccMs || 0) + dt;
+                if (this._engramAccMs >= 500) {
+                    this._engramAccMs = 0;
+                    if (this._engramAcc.hippocampus_ca3.length >= 8 ||
+                        this._engramAcc.hippocampus_ca1.length >= 8) {
+                        this.engramStore.capture(this._engramAcc, this.simTimeMs,
+                            { tick: this.tick, windowMs: 500 });
+                    }
+                    this._engramAcc = { hippocampus_ca3: [], hippocampus_ca1: [] };
+                }
+            }
+        }
+
+        // -------- 5b. [F6] REPLAY SWR (sólo en sueño) --------
+        // El replay real: despolariza CA3 en la secuencia comprimida
+        // del engrama. La transferencia a CA1 ocurre por las sinapsis
+        // reales, no por inyección directa.
+        if (this.engramStore && this._sleepModeActive) {
+            // [§6-P0a] CABLEADO: antes scheduleReplay() no tenía ningún
+            // call site en src/ → _replayQueue siempre vacía → step()
+            // devolvía null SIEMPRE y ningún SWR se ejecutaba jamás.
+            // Ahora, si no hay replay en curso y hay engramas, se abre
+            // un bloque de consolidación (mide peso ANTES + programa N).
+            const q = this.engramStore;
+            // [§NEW-COOLDOWN] Los SWR reales ocurren ~0.5-2 Hz, NO en
+            // cadena continua. Sin pausa, el bucle encadenaba bloques y
+            // CA3/CA1 quedaban a 30/25 Hz en sueño (medido), corrompiendo
+            // las métricas y saturando los caps de LTP (4000/tick).
+            const SWR_INTERVAL_MS = this._swrIntervalMs || 1000;
+            const swrCooling = this.simTimeMs < (this._swrCooldownUntil || 0);
+            if (!swrCooling && !q._activeReplay && q._replayQueue.length === 0 && q.engrams.length > 0) {
+                this._swrCooldownUntil = this.simTimeMs + SWR_INTERVAL_MS;
+                const e = q.engrams[q.engrams.length - 1];
+                if (e.replays < 12) {   // no repetir el mismo engrama sin fin
+                    q.beginConsolidation(this, e, 3);
+                }
+            }
+            const due = q.step(this.simTimeMs);
+            if (due) {
+                const ca3 = this.populations.get('hippocampus_ca3');
+                if (ca3) {
+                    for (let i = 0; i < due.length; i++) {
+                        const idx = due[i];
+                        if (idx >= ca3.start && idx < ca3.end && alive[idx]) {
+                            v[idx] = 29;   // justo bajo umbral → dispara
+                            // [§NEW-PRIME] El pool vesicular está fresco
+                            // durante la sharp wave (rebote tras la
+                            // hiperpolarización del sueño): la depresión
+                            // por uso no aplica al primer evento, sólo a
+                            // la ráfaga. Sin esto, u·x ≈ 0.23 y la
+                            // corriente en CA1 (1.707 mV/ms) queda por
+                            // debajo del umbral empírico (~3).
+                            if (this.synapseModel) this.synapseModel.xStp[idx] = 1;
+                            // [§NEW-BURST] programar las espigas restantes
+                            // de la ráfaga (sharp wave real: 2-3 a ~150-250 Hz)
+                            if (this._swrBurstCount > 1) {
+                                this._swrPending.push({
+                                    idx,
+                                    at: this.simTimeMs + this._swrBurstMs,
+                                    left: this._swrBurstCount - 1,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            // [§NEW-BURST] re-despolarizar las ráfagas pendientes
+            if (this._swrPending.length > 0) {
+                for (let i = this._swrPending.length - 1; i >= 0; i--) {
+                    const b = this._swrPending[i];
+                    if (this.simTimeMs >= b.at) {
+                        if (alive[b.idx]) {
+                            v[b.idx] = 29;
+                            if (this.synapseModel) this.synapseModel.xStp[b.idx] = 1;
+                        }
+                        b.left--;
+                        if (b.left > 0) b.at = this.simTimeMs + this._swrBurstMs;
+                        else this._swrPending.splice(i, 1);
+                    }
+                }
+            }
+            // [§6-P0b] Cerrar la medición cuando el bloque termina.
+            const finished = q.takeFinished();
+            if (finished && finished.weightBefore != null) {
+                try { q.endConsolidation(this, finished); } catch (_) {}
+                // [§7] Fusi: consolidar las sinapsis etiquetadas
+                if (this.plasticity) this.plasticity.consolidate(this);
+            }
+        }
+
+        // -------- 6a. [F4] CAMPO NEUROMODULADOR --------
+        // La tónica se toma de `this.modulators` (que a su vez viene de
+        // NTKinetics vía NeuralArchitect). Los pulsos fásicos los
+        // dispara quien detecta el evento (p. ej. RPE > umbral).
+        // Se recalcula cada 50 ms simulados: la ocupación de receptor
+        // es lenta comparada con el tick de 1 ms.
+        if (this.neuromodField) {
+            this._nmUpdateAccumMs += dt;
+            if (this._nmUpdateAccumMs >= 50) {
+                const m = this.modulators;
+                this.neuromodField.setTonic({
+                    dopamina: m.dopamina,
+                    serotonina: m.serotonina,
+                    noradrenalina: m.noradrenalina,
+                    acetilcolina: m.acetilcolina,
+                    gaba: m.gaba,
+                    glutamato: m.glutamato,
+                });
+                this.neuromodField.decayPhasic(this._nmUpdateAccumMs);
+                this.neuromodField.update();
+                this._nmUpdateAccumMs = 0;
+            }
+        }
+
+        // -------- 6b. [F2] PLASTICIDAD INTRÍNSECA --------
+        // Acumula los disparos del tick en la tasa instantánea y, cada
+        // ~200 ms simulados, mueve el sesgo hacia la tasa objetivo:
+        //     ipBias_i += eta · (r_i − r*) · Δt
+        // r_i en Hz reales. No resetea voltajes: es una adaptación lenta
+        // del umbral de disparo (Turrigiano & Nelson 2004).
+        if (!this._ipBuf) this._ipBuf = new Float32Array(this.maxNeurons);
+        for (let si = 0; si < spikesCurrent.length; si++) {
+            const idx = spikesCurrent[si];
+            if (idx < this.maxNeurons) this._ipBuf[idx]++;
+        }
+        this._ipWindowMs = (this._ipWindowMs || 0) + dt;
+        const IP_PERIOD_MS = 200;
+        if (this._ipWindowMs >= IP_PERIOD_MS) {
+            const winSec = this._ipWindowMs / 1000;
+            const target = this._ipTargetHz;
+            const eta = this._ipEta;
+            const ipBias = this.ipBias;
+            const buf = this._ipBuf;
+            const n2 = this.nNeurons;
+            for (let i = 0; i < n2; i++) {
+                const rHz = buf[i] / winSec;
+                // [FIX SIGNO] Si dispara POR ENCIMA del objetivo, el sesgo
+                // debe volverse NEGATIVO (hiperpolarizante). La primera
+                // versión hacía `+ eta·(r−r*)`, que con r alta empujaba
+                // el sesgo a positivo → más excitación → realimentación
+                // explosiva. Ahora: `− eta·(r−r*)`.
+                let b = ipBias[i] - eta * (rHz - target) * winSec;
+                if (b > this._ipMax) b = this._ipMax;
+                else if (b < this._ipMin) b = this._ipMin;
+                ipBias[i] = b;
+                buf[i] = 0;
+            }
+            this._ipWindowMs = 0;
+            this._ipUpdates++;
+        }
 
         // -------- 7. LIMITAR SPIKES --------
         if (spikesCurrent.length > n * 0.5) {
@@ -1026,15 +1475,25 @@ export class NeuralSubstrate {
         }
 
         // -------- 8. WATCHDOG INTERNO (bidireccional) --------
-        this._internalExcitationWatchdog();
+        // [F2] DESACTIVADO. El audit identificó 8 mecanismos de rescate
+        // compitiendo (hiper/hipo, V-floor, saturated reduction, tonic
+        // inhibition, scale, watchdog externo, minimum excitation).
+        // Ahora la estabilidad la dan: conductancia real (F1),
+        // iSTDP (F3) y BCM (F3). Si hace falta un rescate, es señal de
+        // que falta un mecanismo biofísico, no de que haya que añadir otro.
+        if (this._legacyRescues) {
+            this._internalExcitationWatchdog();
+        }
 
-        // -------- 9. HOMEOSTASIS — [FIX B.1.3] cada 200 ticks --------
-        if (tick % 200 === 0) {
+        // -------- 9. HOMEOSTASIS — [F2] DESACTIVADA --------
+        if (this._legacyRescues && this._msCadence(200)) {
             this._selectiveHomeostasis();
         }
 
         // -------- 10. OSCILACIÓN --------
-        if (tick % 10 === 0) {
+        // [F0] cadencia en ms (antes tick%10 → con 1 tick=25 ms eran 250 ms = 4 Hz,
+        // muy por debajo de Nyquist para alpha/beta/gamma; F5 lo rediseña entero)
+        if (this._msCadence(10)) {
             const globalActivity = spikesCurrent.length / (n || 1);
             const beforeBand = this.oscillationDirector.band;
             this.oscillationDirector.detect(globalActivity);
@@ -1052,8 +1511,22 @@ export class NeuralSubstrate {
     // ============================================================
     // [FIX V2.8] WATCHDOG: distinguir hiper real de coma silencioso
     // ============================================================
+    /**
+     * [F0] Cadencia en MILISEGUNDOS simulados, no en ticks.
+     * Antes: `tick % 200 === 0`. Con el reloj roto (1 tick = 25 ms) eso
+     * eran 5 s; y como el nº de ticks por govern dependía de la carga de
+     * CPU, la cadencia REAL cambiaba con el hardware. Ahora dispara
+     * exactamente una vez por cada `periodMs` de tiempo simulado.
+     */
+    _msCadence(periodMs) {
+        const dt = this.dt || 1;
+        const prev = (this.tick - 1) * dt;
+        const cur  = this.tick * dt;
+        return Math.floor(cur / periodMs) !== Math.floor(prev / periodMs);
+    }
+
     _internalExcitationWatchdog() {
-        if (this.tick % INTERNAL_WATCHDOG_EVERY_N_TICKS !== 0) return;
+        if (!this._msCadence(INTERNAL_WATCHDOG_EVERY_N_TICKS * (this.dt || 1))) return;
 
         const balance = this._computeEIBalance();
         this._cachedEIBalance = balance;
@@ -1223,7 +1696,119 @@ export class NeuralSubstrate {
         });
     }
 
+    // ============================================================
+    // [F1-BUG] ENTREGA SINÁPTICA EVENT-DRIVEN
+    // ============================================================
+    // Sustituye al `delayBuffer` estático. Ese buffer se llenaba solo
+    // al crear las sinapsis y se vaciaba al procesar el slot, así que
+    // la red dejaba de transmitir a los 32 ticks. Aquí cada disparo
+    // PROGRAMA sus sinapsis en el slot (tick + delay) % RING.
+    _scheduleSpikeDeliveries() {
+        const spikes = this.spikesCurrent;
+        if (!spikes || spikes.length === 0) return;
+
+        const ring = this._pendRing;
+        const synBySrc = this.synBySrc;
+        const synDelay = this.synDelay;
+        const tick = this.tick;
+        const RING = MAX_DELAY_SLOTS;
+
+        let scheduled = 0;
+        for (let si = 0; si < spikes.length; si++) {
+            const src = spikes[si];
+            const eff = synBySrc.get(src);
+            if (!eff || eff.length === 0) continue;
+
+            for (let m = 0; m < eff.length; m++) {
+                const k = eff[m];
+                const d = synDelay[k];
+                const slot = ring[(tick + d) % RING];
+
+                if (slot.count >= slot.cap) {
+                    const newCap = Math.max(32, slot.cap * 2);
+                    const next = new Int32Array(newCap);
+                    next.set(slot.arr.subarray(0, slot.count));
+                    slot.arr = next;
+                    slot.cap = newCap;
+                }
+                slot.arr[slot.count++] = k;
+                scheduled++;
+            }
+        }
+        this._pendingScheduled += scheduled;
+    }
+
+    /** Entrega las sinapsis cuyo delay vence en este tick. */
+    _deliverDueSynapses() {
+        const ring = this._pendRing;
+        const slot = ring[this.tick % MAX_DELAY_SLOTS];
+        const count = slot.count;
+        if (count === 0) return 0;
+
+        const arr = slot.arr;
+        const synDst = this.synDst;
+        const synSrc = this.synSrc;
+        const synWeight = this.synWeight;
+        const synReceptor = this.synReceptor;
+        const alive = this.alive;
+        const sm = this.synapseModel;
+        const nmf = this.neuromodField;
+
+        // [F4] Ganancia por población postsináptica (especificidad
+        // regional + de receptor). Se aplica sobre la CONDUCTANCIA,
+        // no sobre el voltaje: es ganancia sináptica real.
+        const popOf = this._neuronToPop;
+        const gains = nmf ? nmf.popGain : null;
+        const wild = gains ? gains.__wildcard : null;
+        const gExc = Object.create(null);
+        const gInh = Object.create(null);
+
+        let delivered = 0;
+        for (let i = 0; i < count; i++) {
+            const k = arr[i];
+            const dst = synDst[k];
+            if (dst >= this.nNeurons || !alive[dst]) continue;
+
+            let w = Math.abs(synWeight[k]);
+
+            // [F4] aplicar ganancia neuromoduladora
+            if (gains && popOf) {
+                const pn = popOf[dst];
+                if (pn) {
+                    let ge = gExc[pn];
+                    if (ge === undefined) {
+                        const g = gains[pn] || wild;
+                        ge = g ? g.excGain : 1;
+                        gExc[pn] = ge;
+                        gInh[pn] = g ? g.inhGain : 1;
+                    }
+                    const rec = synReceptor[k];
+                    w *= (rec === 2 || rec === 3) ? gInh[pn] : ge;
+                }
+            }
+
+            // [F1] La conductancia se entrega con el módulo del peso.
+            // El SIGNO ya no viene del peso: viene del receptor
+            // (GABA_A/GABA_B tienen E_rev negativo). Ley de Dale intacta.
+            // [§4] STP: se pasa el presináptico para aplicar u·x
+            sm.deliver(dst, w, synReceptor[k], synSrc[k]);
+            this.synLastUsed[k] = this.tick;
+            delivered++;
+        }
+
+        slot.count = 0;
+        this._pendingDelivered += delivered;
+        return delivered;
+    }
+
     _propagateDelays() {
+        // Compatibilidad: el sustrato ya no usa el delayBuffer estático.
+        // Este método queda como no-op explícito para no romper llamadas
+        // externas; la entrega real es _deliverDueSynapses()/_scheduleSpikeDeliveries().
+        return 0;
+    }
+
+    _propagateDelaysLegacy() {
         const slotIdx = this.delayHead;
         const slot = this.delayBuffer[slotIdx];
         const n = slot.count;
@@ -1328,129 +1913,28 @@ export class NeuralSubstrate {
     // ============================================================
     // [FIX B.1.1] STDP EN DOS FASES CON synBySrc + CAPS POR TICK
     // ============================================================
+    // ============================================================
+    // [F3] PLASTICIDAD → PlasticityEngine (src/neural/PlasticityEngine.js)
+    // ============================================================
+    // Antes: STDP par-based con gate escalar global, pesos que podían
+    // cambiar de signo (violando la Ley de Dale) y sin umbral deslizante.
+    // Ahora: STDP tripleta (Pfister-Gerstner 2006) + BCM + iSTDP
+    // (Vogels 2011) + elegibilidad con dopamina fásica.
+    //
+    // El contrato de retorno se mantiene (strengthened/weakened/...)
+    // para no romper los contadores de step().
     _applySTDP() {
-        const result = {
-            strengthened: 0,
-            weakened: 0,
-            significant: 0,
-            causalEvents: 0,
-            anticausalEvents: 0,
+        const spikes = this.spikesCurrent;
+        const r = this.plasticity.applySTDP(this, spikes, this.dt);
+
+        return {
+            strengthened: r.ltp,
+            weakened: r.ltd,
+            significant: r.ltp + r.ltd,
+            causalEvents: r.ltp,
+            anticausalEvents: r.ltd,
             gate: 1.0,
         };
-
-        const spikes = this.spikesCurrent;
-        if (spikes.length === 0) return result;
-        if (this.nSynapses === 0) return result;
-
-        const gate = this._computeLearningGate();
-        result.gate = +gate.toFixed(3);
-
-        const positiveGate = gate;
-        const negativeGate = 1 / Math.max(1, gate);
-
-        const tick = this.tick;
-        const lastSpikeTick = this.lastSpikeTick;
-        const synByDst = this.synByDst;
-        const synBySrc = this.synBySrc;
-        const synSrc = this.synSrc;
-        const synDst = this.synDst;
-        const preTrace = this.preTrace;
-        const postTrace = this.postTrace;
-
-        let strengthenedThisTick = 0;
-        let weakenedThisTick = 0;
-
-        // ============================================================
-        // FASE 1: LTP — post disparó, pre disparó antes en ventana
-        // ============================================================
-        for (let si = 0; si < spikes.length; si++) {
-            if (strengthenedThisTick >= MAX_STRENGTHENED_PER_TICK) {
-                this._stdpStrengthBlockedByCap++;
-                break;
-            }
-            const dst = spikes[si];
-            const syns = synByDst.get(dst);
-            if (!syns || syns.length === 0) continue;
-
-            const postSpikeTick = tick;
-            const synLen = syns.length;
-
-            for (let i = 0; i < synLen; i++) {
-                if (strengthenedThisTick >= MAX_STRENGTHENED_PER_TICK) {
-                    this._stdpStrengthBlockedByCap++;
-                    break;
-                }
-                const k = syns[i];
-                const src = synSrc[k];
-                const preSpikeTick = lastSpikeTick[src];
-                if (preSpikeTick < 0) continue;
-
-                const dt = postSpikeTick - preSpikeTick;
-                if (dt === 0 || dt > STDP_WINDOW_TICKS) continue;
-
-                const preT = preTrace[src];
-                const causalFactor = Math.exp(-dt / TAU_STDP_PRE);
-                const delta = STDP_A_PLUS * (preT + causalFactor) * positiveGate;
-
-                if (this._applyWeightDelta(k, delta, result)) {
-                    strengthenedThisTick++;
-                }
-                result.causalEvents++;
-            }
-        }
-
-        // ============================================================
-        // FASE 2: LTD — pre disparó, post disparó antes en ventana
-        // ============================================================
-        for (let si = 0; si < spikes.length; si++) {
-            if (weakenedThisTick >= MAX_WEAKENED_PER_TICK) {
-                this._stdpWeakBlockedByCap++;
-                break;
-            }
-            const src = spikes[si];
-            const syns = synBySrc.get(src);
-            if (!syns || syns.length === 0) continue;
-
-            const preSpikeTick = tick;
-            const synLen = syns.length;
-
-            for (let i = 0; i < synLen; i++) {
-                if (weakenedThisTick >= MAX_WEAKENED_PER_TICK) {
-                    this._stdpWeakBlockedByCap++;
-                    break;
-                }
-                const k = syns[i];
-                const dst = synDst[k];
-                const postSpikeTick = lastSpikeTick[dst];
-                if (postSpikeTick < 0) continue;
-
-                const dt = preSpikeTick - postSpikeTick;
-                if (dt === 0 || dt > STDP_WINDOW_TICKS) continue;
-
-                const postT = postTrace[dst];
-                const anticausalFactor = Math.exp(-dt / TAU_STDP_POST);
-                const delta = -STDP_A_MINUS * (postT + anticausalFactor) * negativeGate;
-
-                if (this._applyWeightDelta(k, delta, result)) {
-                    weakenedThisTick++;
-                }
-                result.anticausalEvents++;
-            }
-        }
-
-        if (result.significant > 0 || result.causalEvents > 0 || result.anticausalEvents > 0) {
-            this.substrateMemory.record('learning_event', {
-                strengthened: result.strengthened,
-                weakened: result.weakened,
-                significant: result.significant,
-                causalEvents: result.causalEvents,
-                anticausalEvents: result.anticausalEvents,
-                totalSpikes: spikes.length,
-                gate: +gate.toFixed(3),
-            });
-        }
-
-        return result;
     }
 
     _applyWeightDelta(k, delta, result) {

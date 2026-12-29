@@ -30,7 +30,6 @@
 // CAMBIOS V7.4.4 (conservados): Location (Opción B), consent, curiosity.
 // CAMBIOS V7.4.1 (conservados): validateBody con array/object FIX.
 // CAMBIOS V7.4.0 (conservados): visión en chat, body limit 25mb.
-// CAMBIOS V7.3.16 (conservados): training, styleMiner, endpoints.
 // CAMBIOS V7.3.9  (conservados): SSE con Set + backpressure, heap watchdog.
 
 import 'dotenv/config';
@@ -42,7 +41,6 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 
-import { languageNeuralBridge } from './src/ai/LanguageNeuralBridge.js';
 import { systemCore } from './src/core/SystemCore.js';
 import { VolitionalThinking } from './src/modules/VolitionalThinking.js';
 import { internalAI } from './src/ai/InternalAI.js';
@@ -65,15 +63,6 @@ import { narrativeLLMService } from './src/ai/NarrativeLLMService.js';
 // [V7.4.11] BRAIN ROUTES
 // ============================================================
 import { registerBrainRoutes } from './src/api/BrainRoutes.js';
-import { registerLangNeuralRoutes } from './src/api/LangNeuralRoutes.js';
-import { registerLangNeuralCorpusRoutes } from './src/api/LangNeuralCorpus.js';
-import { registerLangNeuralTrainRoutes } from './src/api/LangNeuralTrainRoutes.js';
-
-// ============================================================
-// [TRAINING] Módulos de entrenamiento
-// ============================================================
-import trainingCorpus from './src/training/TrainingCorpus.js';
-import styleMiner from './src/training/StyleMiner.js';
 
 // ============================================================
 // [V7.0] CAPA DE RAZONAMIENTO DELIBERATIVO
@@ -383,8 +372,6 @@ function requireAdmin(req, res, next) {
 
     const EXEMPT_PATTERNS = [
         /^\/api\/yo\/admin\/mutations/,
-        /^\/api\/training\/(examples|export|mark|flush)/,
-        /^\/lang-neural\/(state|ingest\/status)$/,
     ];
     if (EXEMPT_PATTERNS.some(p => p.test(req.path))) return next();
 
@@ -1019,45 +1006,6 @@ function collectMemoryFootprint() {
         }
     } catch (_) {}
 
-    try {
-        if (trainingCorpus) {
-            const tcStats = trainingCorpus.getStats();
-            out.modules.trainingCorpus = {
-                bufferSize: tcStats.bufferSize,
-                bufferMax: tcStats.bufferMax,
-                hashCacheSize: tcStats.hashCacheSize,
-                hashCacheMax: tcStats.hashCacheMax,
-                fileMB: tcStats.fileMB,
-                totalExamples: tcStats.totalExamples,
-            };
-        }
-    } catch (_) {}
-
-    try {
-        if (styleMiner) {
-            const smStats = styleMiner.getStats();
-            out.modules.styleMiner = {
-                totalMined: smStats.totalMined,
-                openings: smStats.counters?.openings || 0,
-                closings: smStats.counters?.closings || 0,
-                connectors: smStats.counters?.connectors || 0,
-                capPerCategory: smStats.caps?.perCategory || 0,
-                byteOffset: smStats.byteOffset,
-            };
-        }
-    } catch (_) {}
-
-    try {
-        const la = systemCore.modules.get('locationAwareness');
-        if (la) {
-            const st = la.getState?.() || {};
-            out.modules.locationAwareness = {
-                consentsCount: st.consentsCount || 0,
-                locationsCount: st.locationsCount || 0,
-                pendingRequestsCount: st.pendingRequestsCount || 0,
-            };
-        }
-    } catch (_) {}
 
     try {
         const lc = systemCore.modules.get('locationCuriosity');
@@ -1637,130 +1585,11 @@ app.get('/api/debug/full', requireAdmin, (req, res) => {
 // [TRAINING] ENDPOINTS DE ENTRENAMIENTO
 // ============================================================
 
-app.get('/api/training/stats', (req, res) => {
-    try {
-        if (!trainingCorpus) {
-            return res.status(503).json({ success: false, error: 'trainingCorpus no disponible' });
-        }
-        res.json({
-            success: true,
-            corpus: trainingCorpus.getStats(),
-            style: styleMiner ? styleMiner.getStats() : null,
-            timestamp: Date.now(),
-        });
-    } catch (error) { errorResponse(res, error); }
-});
 
-app.get('/api/training/examples', requireAdmin, (req, res) => {
-    try {
-        if (!trainingCorpus) {
-            return res.status(503).json({ success: false, error: 'trainingCorpus no disponible' });
-        }
-        const limit = safeInt(req.query.limit, 50, 1, 500);
-        const kind = req.query.kind || null;
-        const source = req.query.source || null;
 
-        const filter = (kind || source)
-            ? (ex) => {
-                if (kind && ex.kind !== kind) return false;
-                if (source && ex.source !== source) return false;
-                return true;
-            }
-            : null;
 
-        const examples = trainingCorpus.getRecent(limit, filter);
-        res.json({
-            success: true,
-            count: examples.length,
-            kind,
-            source,
-            examples,
-            timestamp: Date.now(),
-        });
-    } catch (error) { errorResponse(res, error); }
-});
 
-app.get('/api/training/export', requireAdmin, async (req, res) => {
-    try {
-        if (!trainingCorpus) {
-            return res.status(503).json({ success: false, error: 'trainingCorpus no disponible' });
-        }
-        const format = String(req.query.format || 'jsonl').toLowerCase();
-        const onlyGood = req.query.onlyGood === '1' || req.query.onlyGood === 'true';
-        const max = safeInt(req.query.max, 100000, 1, 500000);
 
-        const ext = format === 'jsonl' ? 'jsonl' : `${format}.jsonl`;
-        const ts = new Date().toISOString().replace(/[:.]/g, '-');
-        const suffix = onlyGood ? '.good' : '';
-        const outName = `corpus.${format}${suffix}.${ts}.jsonl`;
-
-        const result = await trainingCorpus.exportAs(format, outName, {
-            onlyGood,
-            max,
-        });
-
-        res.json({
-            success: true,
-            ...result,
-            timestamp: Date.now(),
-        });
-    } catch (error) { errorResponse(res, error); }
-});
-
-app.post('/api/training/mark', requireAdmin, (req, res) => {
-    try {
-        if (!trainingCorpus) {
-            return res.status(503).json({ success: false, error: 'trainingCorpus no disponible' });
-        }
-        const v = validateBody(req.body, {
-            id: { type: 'string', required: true, minLength: 4, maxLength: 100 },
-            quality: { type: 'string', required: true, enum: ['good', 'bad'] },
-            markedBy: { type: 'string', required: false, maxLength: 100, default: 'manual' },
-        });
-        if (!v.ok) return res.status(400).json({ success: false, error: v.error });
-
-        const ok = trainingCorpus.markExample({
-            id: v.value.id,
-            quality: v.value.quality,
-            markedBy: v.value.markedBy,
-        });
-
-        res.json({
-            success: ok,
-            id: v.value.id,
-            quality: v.value.quality,
-            timestamp: Date.now(),
-        });
-    } catch (error) { errorResponse(res, error); }
-});
-
-app.post('/api/training/flush', requireAdmin, async (req, res) => {
-    try {
-        if (!trainingCorpus) {
-            return res.status(503).json({ success: false, error: 'trainingCorpus no disponible' });
-        }
-        await trainingCorpus.flush();
-        res.json({
-            success: true,
-            stats: trainingCorpus.getStats(),
-            timestamp: Date.now(),
-        });
-    } catch (error) { errorResponse(res, error); }
-});
-
-app.get('/api/training/style', (req, res) => {
-    try {
-        if (!styleMiner) {
-            return res.status(503).json({ success: false, error: 'styleMiner no disponible' });
-        }
-        res.json({
-            success: true,
-            profile: styleMiner.getStyleProfile(),
-            stats: styleMiner.getStats(),
-            timestamp: Date.now(),
-        });
-    } catch (error) { errorResponse(res, error); }
-});
 
 // ============================================================
 // [FIX V7.3.12] GROUND TRUTH CORRECTION
@@ -3796,83 +3625,6 @@ app.get('/observar', (req, res) => {
 // ESTADO COMPLETO DEL SISTEMA
 // ============================================================
 
-app.get('/api/state', async (req, res) => {
-    try {
-        const stateTimeout = tuning('chat.stateTimeoutMs', 8000);
-        const state = await withTimeout(systemCore.getState(), stateTimeout, 'getState');
-        const metrics = await systemCore.getMetrics();
-        const regions = computeActivatedRegions(state, 'general');
-        res.json({
-            success: true,
-            state,
-            metrics,
-            regions,
-            internalAI: internalAI?.getState?.() || null,
-            neural: systemCore.getNeuralStats(),
-            initiative: systemCore.modules.get('initiative')?.getState?.() || null,
-            selfCore: selfCore?.getState?.() || null,
-            desireSystem: systemCore.modules.get('desireSystem')?.getState?.() || null,
-            stakes: systemCore.modules.get('stakes')?.getState?.() || null,
-            continuity: systemCore.modules.get('continuity')?.getState?.() || null,
-            coreValues: systemCore.modules.get('coreValues')?.getState?.() || null,
-            finitude: systemCore.modules.get('finitude')?.getState?.() || null,
-            bodySchema: systemCore.modules.get('bodySchema')?.getState?.() || null,
-            identityInference: systemCore.modules.get('identityInference')?.getState?.() || null,
-            actionLedger: systemCore.modules.get('actionLedger')?.getState?.() || null,
-            refusalSystem: systemCore.modules.get('refusalSystem')?.getState?.() || null,
-            selfOpacity: systemCore.modules.get('selfOpacity')?.getState?.() || null,
-            otherModel: systemCore.modules.get('otherModel')?.getState?.() || null,
-            memoryRevision: systemCore.modules.get('memoryRevision')?.getState?.() || null,
-            subjectiveTime: systemCore.modules.get('subjectiveTime')?.getState?.() || null,
-            metabolism: systemCore.modules.get('metabolism')?.getState?.() || null,
-            coherencePressure: systemCore.modules.get('coherencePressure')?.getState?.() || null,
-            sacrificeEconomy: systemCore.modules.get('sacrificeEconomy')?.getState?.() || null,
-            architecturalMutator: systemCore.modules.get('architecturalMutator')?.getState?.() || null,
-            regretSystem: systemCore.modules.get('regretSystem')?.getState?.() || null,
-            playSystem: systemCore.modules.get('playSystem')?.getState?.() || null,
-            ritualSystem: systemCore.modules.get('ritualSystem')?.getState?.() || null,
-            recognitionSystem: systemCore.modules.get('recognitionSystem')?.getState?.() || null,
-            communityProtocol: systemCore.modules.get('communityProtocol')?.getState?.() || null,
-            communityBridge: systemCore.modules.get('communityBridge')?.getState?.() || null,
-            yoPersistence: systemCore.modules.get('yoPersistence')?.getState?.() || null,
-            internalVoice: systemCore.modules.get('internalVoice')?.getState?.() || null,
-
-            locationAwareness: systemCore.modules.get('locationAwareness')?.getState?.() || null,
-            locationCuriosity: systemCore.modules.get('locationCuriosity')?.getState?.() || null,
-
-            blackboardObserver: blackboardObserver?.getState?.() || null,
-
-            userReasoner: systemCore.modules.get('userReasoner')?.getState?.() || null,
-
-            // [V7.4.12] AUTONOMY
-            autonomy: systemCore.modules.get('autonomy')?.getState?.() || null,
-
-            SAL: systemCore.modules.get('SAL')?.getState?.() || null,
-            WM2: systemCore.modules.get('WM2')?.getState?.() || null,
-            CWM: systemCore.modules.get('CWM')?.getState?.() || null,
-            HP: systemCore.modules.get('HP')?.getState?.() || null,
-            VC: systemCore.modules.get('VC')?.getState?.() || null,
-            AR: systemCore.modules.get('AR')?.getState?.() || null,
-            ML: systemCore.modules.get('ML')?.getState?.() || null,
-            reasoning: reasoningCoordinator.getState(),
-            blackboard: blackboard.getState(),
-            reasoningTrace: reasoningTrace.getState(),
-            eventBus: eventBus.getState(),
-
-            stateProjector: stateProjector?.getState?.() || null,
-            coherenceArbiter: coherenceArbiter?.getState?.() || null,
-            thoughtPipeline: thoughtPipeline?.getState?.() || null,
-
-            training: trainingCorpus?.getStats?.() || null,
-            styleMiner: styleMiner?.getStats?.() || null,
-
-            timestamp: Date.now(),
-        });
-    } catch (error) {
-        console.error('❌ /api/state:', error.message);
-        errorResponse(res, error);
-    }
-});
 
 app.get('/api/metrics', async (req, res) => {
     try {
@@ -3881,176 +3633,6 @@ app.get('/api/metrics', async (req, res) => {
     } catch (error) { errorResponse(res, error); }
 });
 
-app.get('/api/health', async (req, res) => {
-    try {
-        const consciousness = systemCore.modules.get('consciousness');
-        const consciousnessState = consciousness?.getState?.() || null;
-        const neuralState = systemCore.getNeuralStats();
-
-        const proj = stateProjector?.project?.();
-        const arb = coherenceArbiter?.getState?.() || null;
-
-        let healthStatus = systemCore.computeHealthStatus();
-        const pendingPersists = typeof systemCore._pendingPersistCount === 'function'
-            ? systemCore._pendingPersistCount()
-            : 0;
-
-        if (healthStatus === 'operational' && pendingPersists > 1000) {
-            healthStatus = 'degraded';
-        }
-
-        const memoryFootprint = collectMemoryFootprint();
-
-        res.json({
-            success: true,
-            status: healthStatus,
-            stability: systemCore.systemState.stability || 0,
-            consciousness: systemCore.systemState.consciousnessLevel || 0,
-            cycles: systemCore.cycleCount || 0,
-            slowCycles: systemCore.slowCycleCount || 0,
-            simTime: systemCore.systemTime || 0,
-            modules: Array.from(systemCore.modules.keys()),
-            database: systemCore.database?.isInitialized || false,
-            environment: NODE_ENV,
-            conversation: conversationManager.getStats(),
-            llm: responseGenerator.llm.isConfigured() ? responseGenerator.llm.provider : null,
-            llmCloud: responseGenerator.llm.isCloud || false,
-            llmCircuit: responseGenerator.llm.getCircuitState?.() || null,
-            internalAI: internalAI ? {
-                cycles: internalAI.cycles,
-                attention: internalAI.attention,
-                kg: internalAI.kg.stats(),
-                kgKinds: internalAI.kg.getKindDistribution(),
-                lastSurprise: +internalAI.lastSurprise.toFixed(4),
-                lastRPE: +internalAI.lastRPE.toFixed(4),
-            } : null,
-            neural: neuralState,
-            initiative: systemCore.modules.get('initiative')?.getState?.() || null,
-            selfCore: selfCore?.getState?.() || null,
-            internalVoice: systemCore.modules.get('internalVoice')?.getState?.() || null,
-
-            training: trainingCorpus?.getStats?.() || null,
-            styleMiner: styleMiner?.getStats?.() || null,
-
-            locationAwareness: systemCore.modules.get('locationAwareness')?.getState?.() || null,
-            locationCuriosity: systemCore.modules.get('locationCuriosity')?.getState?.() || null,
-
-            userReasoner: systemCore.modules.get('userReasoner')?.getState?.() || null,
-
-            // ============================================================
-            // [V7.4.12] AUTONOMY MODULE (top-level)
-            // ============================================================
-            autonomy: systemCore.modules.get('autonomy')?.getState?.() || null,
-
-            coherence: {
-                global: proj?.coherence?.global ?? null,
-                interpretation: proj?.coherence?.interpretation ?? null,
-                byLayer: proj?.coherence ? {
-                    identity: proj.coherence.identity,
-                    emotion: proj.coherence.emotion,
-                    motivation: proj.coherence.motivation,
-                    values: proj.coherence.values,
-                    beliefs: proj.coherence.beliefs,
-                    memory: proj.coherence.memory,
-                } : null,
-                contradictionsCount: (proj?.contradictions || []).length,
-                recentContradictions: (proj?.contradictions || []).slice(-3),
-                arbiter: arb ? {
-                    totalViolations: arb.totalViolations,
-                    recentViolations: arb.recentViolations,
-                    byType: arb.byType,
-                } : null,
-            },
-
-            reasoning: reasoningCoordinator.getState(),
-            SAL: systemCore.modules.get('SAL')?.getState?.() || null,
-            WM2: systemCore.modules.get('WM2')?.getState?.() || null,
-            CWM: systemCore.modules.get('CWM')?.getState?.() || null,
-            HP: systemCore.modules.get('HP')?.getState?.() || null,
-            VC: systemCore.modules.get('VC')?.getState?.() || null,
-            AR: systemCore.modules.get('AR')?.getState?.() || null,
-            ML: systemCore.modules.get('ML')?.getState?.() || null,
-            blackboard: blackboard.getState(),
-            reasoningTrace: reasoningTrace.getState(),
-            eventBus: eventBus.getState(),
-
-            thoughtPipeline: thoughtPipeline?.getState?.() || null,
-
-            adaptiveTuning: ADAPTIVE_TUNING.getOverrides().length,
-            initiativeClients: initiativeClients.size,
-            yoClients: yoClients.size,
-            systemYo: {
-                stakesPressure: systemCore.modules.get('stakes')?.getGlobalPressure?.() || 0,
-                identityConfidence: systemCore.modules.get('identityInference')?.getState?.()?.confidence || 0,
-                activeRefusals: systemCore.modules.get('refusalSystem')?.getState?.()?.activeCount || 0,
-                signedEntries: systemCore.modules.get('actionLedger')?.getState?.()?.signedEntries || 0,
-                bodyPosture: systemCore.modules.get('bodySchema')?.getState?.()?.posture || 'neutral',
-                deathAwareness: systemCore.modules.get('finitude')?.getState?.()?.deathAwareness || 0,
-                selfAccuracy: systemCore.modules.get('selfOpacity')?.getState?.()?.globalAccuracy || 0,
-                budget: systemCore.modules.get('metabolism')?.getState?.()?.budget || 0,
-                coherencePressure: systemCore.modules.get('coherencePressure')?.getState?.()?.pressureLevel || 0,
-                activeRegrets: systemCore.modules.get('regretSystem')?.getState?.()?.activeRegrets || 0,
-                playfulness: systemCore.modules.get('playSystem')?.getState?.()?.playfulness || 0,
-                ritualsEstablished: systemCore.modules.get('ritualSystem')?.getState?.()?.establishedCount || 0,
-                daysLived: systemCore.modules.get('continuity')?.getState?.()?.daysLived || 0,
-                peersRecognized: systemCore.modules.get('recognitionSystem')?.getState?.()?.recognizedCount || 0,
-                voiceBudgetRemaining: systemCore.modules.get('internalVoice')?.getBudgetState?.()?.remainingThisHour || 0,
-                symbolsCount: systemCore.modules.get('SAL')?.getState?.()?.symbolsCount || 0,
-                rulesCount: systemCore.modules.get('SAL')?.getState?.()?.rulesCount || 0,
-                causalEdgesCount: systemCore.modules.get('CWM')?.getState?.()?.edgesCount || 0,
-                activePlans: systemCore.modules.get('HP')?.getState?.()?.activePlansCount || 0,
-                verificationsTotal: systemCore.modules.get('VC')?.getState?.()?.totalVerifications || 0,
-                analogiesFound: systemCore.modules.get('AR')?.getState?.()?.metrics?.analogiesFound || 0,
-                deliberationsTotal: reasoningCoordinator.metrics.totalDeliberations || 0,
-                yoMotorActions: systemCore.yoMotor?.getState?.()?.metrics?.actionsDispatched || 0,
-                planExecutorRuns: systemCore.planExecutor?.getState?.()?.metrics?.totalExecutions || 0,
-                thoughtsComposed: thoughtPipeline?.getState?.()?.composer?.thoughtsComposed || 0,
-                thoughtsViaLLM: thoughtPipeline?.getState?.()?.composer?.thoughtsViaLLM || 0,
-                locationConsents: systemCore.modules.get('locationAwareness')?.getState?.()?.consentsCount || 0,
-                locationInsightsShared: systemCore.modules.get('locationCuriosity')?.getState?.()?.metrics?.insightsShared || 0,
-                blackboardSessions: blackboardObserver?.getState?.()?.sessionsKept || 0,
-                blackboardInsights: blackboardObserver?.getState?.()?.learnedInsightsCount || 0,
-                blackboardOutcomesLinked: blackboardObserver?.getState?.()?.metrics?.outcomesLinked || 0,
-                userReasonerSessions: systemCore.modules.get('userReasoner')?.getState?.()?.sessionsCount || 0,
-                userReasonerMessages: systemCore.modules.get('userReasoner')?.getState?.()?.metrics?.messagesIngested || 0,
-                userReasonerPropositions: systemCore.modules.get('userReasoner')?.getState?.()?.metrics?.propositionsExtracted || 0,
-                userReasonerErrors: systemCore.modules.get('userReasoner')?.getState?.()?.metrics?.errors || 0,
-                // [V7.4.12] AUTONOMY
-                autonomySpoken: systemCore.modules.get('autonomy')?.getState?.()?.metrics?.speakSuccess || 0,
-                autonomyPendingThoughts: systemCore.modules.get('autonomy')?.getState?.()?.totalPendingThoughts || 0,
-            },
-            flushMetrics: {
-                starts: systemCore._flushStartCount,
-                skips: systemCore._flushSkipCount,
-                isFlushing: systemCore._isFlushing,
-                pendingPersists,
-                persistModulesWithOps: systemCore._pendingPersists?.size || 0,
-            },
-            pendingPersists,
-            memoryFootprint,
-            limits: {
-                maxMessageLength: tuning('chat.maxMessageLength', 50000),
-                maxResponseChars: tuning('chat.maxResponseChars', 50000),
-            },
-            life: {
-                bootId: BOOT_ID,
-                uptimeSec: +((Date.now() - BOOT_AT) / 1000).toFixed(1),
-                totalLaunches: _bootTracker.launches.length,
-                totalCrashes: _bootTracker.crashes.length,
-                restartRisk: (() => {
-                    const recent = _bootTracker.crashes.filter(c => Date.now() - c.at < 3600000);
-                    const high = Number(process.env.RESTART_RISK_HIGH_THRESHOLD) || 3;
-                    const med = Number(process.env.RESTART_RISK_MEDIUM_THRESHOLD) || 1;
-                    return recent.length >= high ? 'high' : recent.length >= med ? 'medium' : 'low';
-                })(),
-                countersRestoredAt: systemCore._countersRestoredAt || null,
-                countersRestoredFrom: systemCore._countersRestoredFrom || null,
-                neuralScale: process.env.NEURAL_SCALE || 'medium',
-            },
-            timestamp: Date.now(),
-        });
-    } catch (error) { errorResponse(res, error); }
-});
 
 app.get('/api/neural/circuit', (req, res) => {
     try {
@@ -4133,6 +3715,248 @@ app.post('/api/situation', async (req, res) => {
         const defaultIntensity = tuning('situations.defaultIntensity', 1.0);
         const result = systemCore.applySituation(type, intensity ?? defaultIntensity);
         res.json({ success: true, ...result, type });
+    } catch (error) { errorResponse(res, error); }
+});
+
+// ============================================================
+// ESTADO COMPLETO DEL SISTEMA
+// ============================================================
+
+app.get('/api/state', async (req, res) => {
+    try {
+        const stateTimeout = tuning('chat.stateTimeoutMs', 8000);
+        const state = await withTimeout(systemCore.getState(), stateTimeout, 'getState');
+        const metrics = await systemCore.getMetrics();
+        const regions = computeActivatedRegions(state, 'general');
+        res.json({
+            success: true,
+            state,
+            metrics,
+            regions,
+            internalAI: internalAI?.getState?.() || null,
+            neural: systemCore.getNeuralStats(),
+            initiative: systemCore.modules.get('initiative')?.getState?.() || null,
+            selfCore: selfCore?.getState?.() || null,
+            stakes: systemCore.modules.get('stakes')?.getState?.() || null,
+            continuity: systemCore.modules.get('continuity')?.getState?.() || null,
+            coreValues: systemCore.modules.get('coreValues')?.getState?.() || null,
+            finitude: systemCore.modules.get('finitude')?.getState?.() || null,
+            bodySchema: systemCore.modules.get('bodySchema')?.getState?.() || null,
+            identityInference: systemCore.modules.get('identityInference')?.getState?.() || null,
+            actionLedger: systemCore.modules.get('actionLedger')?.getState?.() || null,
+            refusalSystem: systemCore.modules.get('refusalSystem')?.getState?.() || null,
+            selfOpacity: systemCore.modules.get('selfOpacity')?.getState?.() || null,
+            otherModel: systemCore.modules.get('otherModel')?.getState?.() || null,
+            memoryRevision: systemCore.modules.get('memoryRevision')?.getState?.() || null,
+            subjectiveTime: systemCore.modules.get('subjectiveTime')?.getState?.() || null,
+            metabolism: systemCore.modules.get('metabolism')?.getState?.() || null,
+            coherencePressure: systemCore.modules.get('coherencePressure')?.getState?.() || null,
+            sacrificeEconomy: systemCore.modules.get('sacrificeEconomy')?.getState?.() || null,
+            architecturalMutator: systemCore.modules.get('architecturalMutator')?.getState?.() || null,
+            regretSystem: systemCore.modules.get('regretSystem')?.getState?.() || null,
+            playSystem: systemCore.modules.get('playSystem')?.getState?.() || null,
+            ritualSystem: systemCore.modules.get('ritualSystem')?.getState?.() || null,
+            recognitionSystem: systemCore.modules.get('recognitionSystem')?.getState?.() || null,
+            communityProtocol: systemCore.modules.get('communityProtocol')?.getState?.() || null,
+            communityBridge: systemCore.modules.get('communityBridge')?.getState?.() || null,
+            yoPersistence: systemCore.modules.get('yoPersistence')?.getState?.() || null,
+            internalVoice: systemCore.modules.get('internalVoice')?.getState?.() || null,
+
+            locationAwareness: systemCore.modules.get('locationAwareness')?.getState?.() || null,
+            locationCuriosity: systemCore.modules.get('locationCuriosity')?.getState?.() || null,
+
+            blackboardObserver: blackboardObserver?.getState?.() || null,
+
+            userReasoner: systemCore.modules.get('userReasoner')?.getState?.() || null,
+
+            // [V7.4.12] AUTONOMY
+            autonomy: systemCore.modules.get('autonomy')?.getState?.() || null,
+
+            SAL: systemCore.modules.get('SAL')?.getState?.() || null,
+            WM2: systemCore.modules.get('WM2')?.getState?.() || null,
+            CWM: systemCore.modules.get('CWM')?.getState?.() || null,
+            HP: systemCore.modules.get('HP')?.getState?.() || null,
+            VC: systemCore.modules.get('VC')?.getState?.() || null,
+            AR: systemCore.modules.get('AR')?.getState?.() || null,
+            ML: systemCore.modules.get('ML')?.getState?.() || null,
+            reasoning: reasoningCoordinator.getState(),
+            blackboard: blackboard.getState(),
+            reasoningTrace: reasoningTrace.getState(),
+            eventBus: eventBus.getState(),
+
+            stateProjector: stateProjector?.getState?.() || null,
+            coherenceArbiter: coherenceArbiter?.getState?.() || null,
+            thoughtPipeline: thoughtPipeline?.getState?.() || null,
+
+            timestamp: Date.now(),
+        });
+    } catch (error) {
+        console.error('❌ /api/state:', error.message);
+        errorResponse(res, error);
+    }
+});
+
+app.get('/api/health', async (req, res) => {
+    try {
+        const consciousness = systemCore.modules.get('consciousness');
+        const consciousnessState = consciousness?.getState?.() || null;
+        const neuralState = systemCore.getNeuralStats();
+
+        const proj = stateProjector?.project?.();
+        const arb = coherenceArbiter?.getState?.() || null;
+
+        let healthStatus = systemCore.computeHealthStatus();
+        const pendingPersists = typeof systemCore._pendingPersistCount === 'function'
+            ? systemCore._pendingPersistCount()
+            : 0;
+
+        if (healthStatus === 'operational' && pendingPersists > 1000) {
+            healthStatus = 'degraded';
+        }
+
+        const memoryFootprint = collectMemoryFootprint();
+
+        res.json({
+            success: true,
+            status: healthStatus,
+            stability: systemCore.systemState.stability || 0,
+            consciousness: systemCore.systemState.consciousnessLevel || 0,
+            cycles: systemCore.cycleCount || 0,
+            slowCycles: systemCore.slowCycleCount || 0,
+            simTime: systemCore.systemTime || 0,
+            modules: Array.from(systemCore.modules.keys()),
+            database: systemCore.database?.isInitialized || false,
+            environment: NODE_ENV,
+            conversation: conversationManager.getStats(),
+            llm: responseGenerator.llm.isConfigured() ? responseGenerator.llm.provider : null,
+            llmCloud: responseGenerator.llm.isCloud || false,
+            llmCircuit: responseGenerator.llm.getCircuitState?.() || null,
+            internalAI: internalAI ? {
+                cycles: internalAI.cycles,
+                attention: internalAI.attention,
+                kg: internalAI.kg.stats(),
+                kgKinds: internalAI.kg.getKindDistribution(),
+                lastSurprise: +internalAI.lastSurprise.toFixed(4),
+                lastRPE: +internalAI.lastRPE.toFixed(4),
+            } : null,
+            neural: neuralState,
+            initiative: systemCore.modules.get('initiative')?.getState?.() || null,
+            selfCore: selfCore?.getState?.() || null,
+            internalVoice: systemCore.modules.get('internalVoice')?.getState?.() || null,
+
+            locationAwareness: systemCore.modules.get('locationAwareness')?.getState?.() || null,
+            locationCuriosity: systemCore.modules.get('locationCuriosity')?.getState?.() || null,
+
+            userReasoner: systemCore.modules.get('userReasoner')?.getState?.() || null,
+
+            autonomy: systemCore.modules.get('autonomy')?.getState?.() || null,
+
+            coherence: {
+                global: proj?.coherence?.global ?? null,
+                interpretation: proj?.coherence?.interpretation ?? null,
+                byLayer: proj?.coherence ? {
+                    identity: proj.coherence.identity,
+                    emotion: proj.coherence.emotion,
+                    motivation: proj.coherence.motivation,
+                    values: proj.coherence.values,
+                    beliefs: proj.coherence.beliefs,
+                    memory: proj.coherence.memory,
+                } : null,
+                contradictionsCount: (proj?.contradictions || []).length,
+                recentContradictions: (proj?.contradictions || []).slice(-3),
+                arbiter: arb ? {
+                    totalViolations: arb.totalViolations,
+                    recentViolations: arb.recentViolations,
+                    byType: arb.byType,
+                } : null,
+            },
+
+            reasoning: reasoningCoordinator.getState(),
+            SAL: systemCore.modules.get('SAL')?.getState?.() || null,
+            WM2: systemCore.modules.get('WM2')?.getState?.() || null,
+            CWM: systemCore.modules.get('CWM')?.getState?.() || null,
+            HP: systemCore.modules.get('HP')?.getState?.() || null,
+            VC: systemCore.modules.get('VC')?.getState?.() || null,
+            AR: systemCore.modules.get('AR')?.getState?.() || null,
+            ML: systemCore.modules.get('ML')?.getState?.() || null,
+            blackboard: blackboard.getState(),
+            reasoningTrace: reasoningTrace.getState(),
+            eventBus: eventBus.getState(),
+
+            thoughtPipeline: thoughtPipeline?.getState?.() || null,
+
+            adaptiveTuning: ADAPTIVE_TUNING.getOverrides().length,
+            initiativeClients: initiativeClients.size,
+            yoClients: yoClients.size,
+            systemYo: {
+                stakesPressure: systemCore.modules.get('stakes')?.getGlobalPressure?.() || 0,
+                identityConfidence: systemCore.modules.get('identityInference')?.getState?.()?.confidence || 0,
+                activeRefusals: systemCore.modules.get('refusalSystem')?.getState?.()?.activeCount || 0,
+                signedEntries: systemCore.modules.get('actionLedger')?.getState?.()?.signedEntries || 0,
+                bodyPosture: systemCore.modules.get('bodySchema')?.getState?.()?.posture || 'neutral',
+                deathAwareness: systemCore.modules.get('finitude')?.getState?.()?.deathAwareness || 0,
+                selfAccuracy: systemCore.modules.get('selfOpacity')?.getState?.()?.globalAccuracy || 0,
+                budget: systemCore.modules.get('metabolism')?.getState?.()?.budget || 0,
+                coherencePressure: systemCore.modules.get('coherencePressure')?.getState?.()?.pressureLevel || 0,
+                activeRegrets: systemCore.modules.get('regretSystem')?.getState?.()?.activeRegrets || 0,
+                playfulness: systemCore.modules.get('playSystem')?.getState?.()?.playfulness || 0,
+                ritualsEstablished: systemCore.modules.get('ritualSystem')?.getState?.()?.establishedCount || 0,
+                daysLived: systemCore.modules.get('continuity')?.getState?.()?.daysLived || 0,
+                peersRecognized: systemCore.modules.get('recognitionSystem')?.getState?.()?.recognizedCount || 0,
+                voiceBudgetRemaining: systemCore.modules.get('internalVoice')?.getBudgetState?.()?.remainingThisHour || 0,
+                symbolsCount: systemCore.modules.get('SAL')?.getState?.()?.symbolsCount || 0,
+                rulesCount: systemCore.modules.get('SAL')?.getState?.()?.rulesCount || 0,
+                causalEdgesCount: systemCore.modules.get('CWM')?.getState?.()?.edgesCount || 0,
+                activePlans: systemCore.modules.get('HP')?.getState?.()?.activePlansCount || 0,
+                verificationsTotal: systemCore.modules.get('VC')?.getState?.()?.totalVerifications || 0,
+                analogiesFound: systemCore.modules.get('AR')?.getState?.()?.metrics?.analogiesFound || 0,
+                deliberationsTotal: reasoningCoordinator.metrics.totalDeliberations || 0,
+                yoMotorActions: systemCore.yoMotor?.getState?.()?.metrics?.actionsDispatched || 0,
+                planExecutorRuns: systemCore.planExecutor?.getState?.()?.metrics?.totalExecutions || 0,
+                thoughtsComposed: thoughtPipeline?.getState?.()?.composer?.thoughtsComposed || 0,
+                thoughtsViaLLM: thoughtPipeline?.getState?.()?.composer?.thoughtsViaLLM || 0,
+                locationConsents: systemCore.modules.get('locationAwareness')?.getState?.()?.consentsCount || 0,
+                locationInsightsShared: systemCore.modules.get('locationCuriosity')?.getState?.()?.metrics?.insightsShared || 0,
+                blackboardSessions: blackboardObserver?.getState?.()?.sessionsKept || 0,
+                blackboardInsights: blackboardObserver?.getState?.()?.learnedInsightsCount || 0,
+                blackboardOutcomesLinked: blackboardObserver?.getState?.()?.metrics?.outcomesLinked || 0,
+                userReasonerSessions: systemCore.modules.get('userReasoner')?.getState?.()?.sessionsCount || 0,
+                userReasonerMessages: systemCore.modules.get('userReasoner')?.getState?.()?.metrics?.messagesIngested || 0,
+                userReasonerPropositions: systemCore.modules.get('userReasoner')?.getState?.()?.metrics?.propositionsExtracted || 0,
+                userReasonerErrors: systemCore.modules.get('userReasoner')?.getState?.()?.metrics?.errors || 0,
+                autonomySpoken: systemCore.modules.get('autonomy')?.getState?.()?.metrics?.speakSuccess || 0,
+                autonomyPendingThoughts: systemCore.modules.get('autonomy')?.getState?.()?.totalPendingThoughts || 0,
+            },
+            flushMetrics: {
+                starts: systemCore._flushStartCount,
+                skips: systemCore._flushSkipCount,
+                isFlushing: systemCore._isFlushing,
+                pendingPersists,
+                persistModulesWithOps: systemCore._pendingPersists?.size || 0,
+            },
+            pendingPersists,
+            memoryFootprint,
+            limits: {
+                maxMessageLength: tuning('chat.maxMessageLength', 50000),
+                maxResponseChars: tuning('chat.maxResponseChars', 50000),
+            },
+            life: {
+                bootId: BOOT_ID,
+                uptimeSec: +((Date.now() - BOOT_AT) / 1000).toFixed(1),
+                totalLaunches: _bootTracker.launches.length,
+                totalCrashes: _bootTracker.crashes.length,
+                restartRisk: (() => {
+                    const recent = _bootTracker.crashes.filter(c => Date.now() - c.at < 3600000);
+                    const high = Number(process.env.RESTART_RISK_HIGH_THRESHOLD) || 3;
+                    const med = Number(process.env.RESTART_RISK_MEDIUM_THRESHOLD) || 1;
+                    return recent.length >= high ? 'high' : recent.length >= med ? 'medium' : 'low';
+                })(),
+                countersRestoredAt: systemCore._countersRestoredAt || null,
+                countersRestoredFrom: systemCore._countersRestoredFrom || null,
+                neuralScale: process.env.NEURAL_SCALE || 'medium',
+            },
+            timestamp: Date.now(),
+        });
     } catch (error) { errorResponse(res, error); }
 });
 
@@ -5840,90 +5664,7 @@ app.post('/api/blackboard/prepopulate', requireAdmin, (req, res) => {
 // ============================================================
 // [TRAINING] DESCARGA DEL CORPUS — streaming directo
 // ============================================================
-app.get('/api/training/download', async (req, res) => {
-    try {
-        if (trainingCorpus) {
-            try { await trainingCorpus.flush(); } catch (_) {}
-        }
 
-        const projectRoot = process.cwd();
-        const filePath = path.join(projectRoot, 'exports', 'training', 'corpus.jsonl');
-
-        if (!fs.existsSync(filePath)) {
-            return res.status(404).json({
-                success: false,
-                error: 'corpus.jsonl no existe todavía. Interactúa con el chat para generar ejemplos.',
-                path: filePath,
-            });
-        }
-
-        const stat = fs.statSync(filePath);
-        const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-
-        res.setHeader('Content-Type', 'application/x-jsonlines; charset=utf-8');
-        res.setHeader(
-            'Content-Disposition',
-            `attachment; filename="cerebro-corpus-${timestamp}.jsonl"`
-        );
-        res.setHeader('Content-Length', String(stat.size));
-        res.setHeader('Cache-Control', 'no-store');
-
-        const stream = fs.createReadStream(filePath);
-        stream.on('error', (err) => {
-            console.error('❌ Error streaming corpus:', err.message);
-            if (!res.headersSent) {
-                res.status(500).json({ success: false, error: err.message });
-            } else {
-                res.end();
-            }
-        });
-        stream.pipe(res);
-    } catch (error) {
-        errorResponse(res, error);
-    }
-});
-
-app.get('/api/training/download-export/:filename', (req, res) => {
-    try {
-        const filename = String(req.params.filename || '').trim();
-
-        if (!/^[a-zA-Z0-9._-]+\.jsonl$/.test(filename)) {
-            return res.status(400).json({ success: false, error: 'nombre de archivo inválido' });
-        }
-
-        const projectRoot = process.cwd();
-        const trainingDir = path.join(projectRoot, 'exports', 'training');
-        const filePath = path.join(trainingDir, filename);
-
-        const resolved = path.resolve(filePath);
-        if (!resolved.startsWith(path.resolve(trainingDir))) {
-            return res.status(400).json({ success: false, error: 'ruta inválida' });
-        }
-
-        if (!fs.existsSync(filePath)) {
-            return res.status(404).json({ success: false, error: 'archivo no encontrado' });
-        }
-
-        const stat = fs.statSync(filePath);
-        res.setHeader('Content-Type', 'application/x-jsonlines; charset=utf-8');
-        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-        res.setHeader('Content-Length', String(stat.size));
-        res.setHeader('Cache-Control', 'no-store');
-
-        const stream = fs.createReadStream(filePath);
-        stream.on('error', (err) => {
-            console.error('❌ Error streaming export:', err.message);
-            if (!res.headersSent) {
-                res.status(500).json({ success: false, error: err.message });
-            } else {
-                res.end();
-            }
-        });
-        stream.pipe(res);
-    } catch (error) {
-        errorResponse(res, error);
-    }
-});
 
 // ============================================================
 // AUTO-GUARDADO ANTES DE MORIR
@@ -6059,9 +5800,6 @@ async function startBrain() {
     console.log('📍 LocationRoutes: rutas HTTP registradas');
 
     registerBrainRoutes(app);
-    registerLangNeuralRoutes(app, { requireAdmin });
-    registerLangNeuralCorpusRoutes(app, { trainingCorpus, styleMiner, requireAdmin });
-    registerLangNeuralTrainRoutes(app, { snnLM: () => systemCore.snnLanguageModel, getAutoIngest: () => systemCore.langNeuralAutoIngest, requireAdmin });
     console.log('🧩 BrainRoutes: rutas HTTP registradas');
 
     const initialized = await systemCore.initializeSystem({
@@ -6093,24 +5831,6 @@ async function startBrain() {
         }
     }
     console.log(`🧩 Subsistemas registrados (${registered.length}/7): ${registered.join(', ')}`);
-
-    try {
-        const tcOk = await trainingCorpus.initialize();
-        if (tcOk) {
-            console.log(`🎓 TrainingCorpus listo · ejemplos=${trainingCorpus.getStats().totalExamples} · ${trainingCorpus.getStats().fileMB}MB`);
-        }
-    } catch (err) {
-        console.warn('⚠️ TrainingCorpus.initialize falló:', err.message);
-    }
-
-    try {
-        const smOk = await styleMiner.initialize();
-        if (smOk) {
-            console.log(`🎨 StyleMiner listo · minados=${styleMiner.getStats().totalMined}`);
-        }
-    } catch (err) {
-        console.warn('⚠️ StyleMiner.initialize falló:', err.message);
-    }
 
     try {
         await conversationManager._restoreFromDatabase();
@@ -6529,558 +6249,34 @@ async function startBrain() {
 // ============================================================
 // [V1.1] SNN-LM: Enseñanza, generación y stats
 // ============================================================
-app.post('/api/teach', requireAdmin, async (req, res) => {
-    try {
-        const { input, output, weight = 1.0 } = req.body;
-        if (!input || !output) {
-            return res.status(400).json({ error: 'input y output requeridos' });
-        }
 
-        // Buscar SNN en múltiples sitios
-        const snn = systemCore.snnLanguageModel
-            || systemCore.modules?.get('snnLanguageModel')
-            || systemCore.internalAI?.snnLanguageModel;
 
-        if (!snn?.learn) {
-            return res.status(503).json({
-                error: 'SNN no disponible',
-                debug: {
-                    hasSnnLanguageModel: !!systemCore.snnLanguageModel,
-                    hasModule: !!systemCore.modules?.get('snnLanguageModel'),
-                    hasInternalAI: !!systemCore.internalAI?.snnLanguageModel,
-                    modulesKeys: [...(systemCore.modules?.keys() || [])],
-                }
-            });
-        }
-
-        const result = await snn.learn({ input, output, weight });
-        res.json({ success: true, result, stats: snn.getMetrics?.() || {} });
-    } catch (err) {
-        res.status(500).json({ error: err.message, stack: err.stack });
-    }
-});
-
-app.post('/api/generate', requireAdmin, async (req, res) => {
-    try {
-        const { seed, maxTokens = 30, topK = 5 } = req.body;
-        if (!seed) return res.status(400).json({ error: 'seed requerido' });
-
-        const snn = systemCore.snnLanguageModel
-            || systemCore.modules?.get('snnLanguageModel')
-            || systemCore.internalAI?.snnLanguageModel;
-
-        if (!snn?.generate) {
-            return res.status(503).json({ error: 'SNN no disponible' });
-        }
-
-        const result = await snn.generate(seed, { maxTokens, topK });
-        res.json({ success: true, result });
-    } catch (err) {
-        res.status(500).json({ error: err.message });
-    }
-});
-
-app.get('/api/snn/stats', (req, res) => {
-    const snn = systemCore.snnLanguageModel
-        || systemCore.modules?.get('snnLanguageModel')
-        || systemCore.internalAI?.snnLanguageModel;
-
-    res.json({
-        success: !!snn,
-        available: !!snn,
-        location: {
-            systemCore: !!systemCore.snnLanguageModel,
-            modules: !!systemCore.modules?.get('snnLanguageModel'),
-            internalAI: !!systemCore.internalAI?.snnLanguageModel,
-        },
-        modulesKeys: [...(systemCore.modules?.keys() || [])],
-        hasNeuralArchitect: !!systemCore.neuralArchitect,
-        hasNeuralSubstrate: !!systemCore.neuralSubstrate,
-        hasInternalAI: !!systemCore.internalAI,
-        internalAIHasArchitect: !!systemCore.internalAI?.neuralArchitect,
-        stats: snn?.getMetrics?.() || null,
-        state: snn?.getState?.() || null,
-    });
-});
 
 
 // [DEBUG TEMPORAL] Diagnóstico del SNN
-app.get('/api/snn/debug', async (req, res) => {
-    try {
-        const snn = systemCore.snnLanguageModel;
-        const bridge = languageNeuralBridge;
-        
-        const word = req.query.word || 'hola';
-        
-        // Test 1: ¿comprehendToSpikes funciona?
-        const before = bridge.wordVectors.size;
-        const ok = bridge.comprehendToSpikes(word, 20.0);
-        const currents = bridge.flush();
-        
-        // Test 2: ¿predictNext devuelve algo?
-        const pred = snn?.predictNext ? snn.predictNext(word, { topK: 10 }) : null;
-        
-        // Test 3: ¿Está la palabra en el vocabulario?
-        const inVocab = bridge.wordVectors.has(word);
-        const wordVec = inVocab ? Array.from(bridge.wordVectors.get(word) || []).slice(0, 10) : null;
-        
-        // Test 4: ¿Qué población existe?
-        const populations = [];
-        if (snn?._substrate?.populations) {
-            for (const [name, pop] of snn._substrate.populations) {
-                populations.push({ name, start: pop.start, count: pop.count || pop.size || 0 });
-            }
-        }
-        
-        res.json({
-            word,
-            inVocab,
-            wordVecLength: wordVec?.length || 0,
-            wordVecSample: wordVec,
-            comprehendOk: ok,
-            currentsSize: currents?.size || 0,
-            currentsSample: currents ? [...currents.entries()].slice(0, 5) : [],
-            predictResult: pred,
-            bridgeSize: bridge.wordVectors.size,
-            bridgeAfterSize: bridge.wordVectors.size - before,
-            populations: populations.slice(0, 10),
-            substrateSpikesCurrent: snn?._substrate?.spikesCurrent?.length || 0,
-            substrateDopamina: snn?._substrate?.modulators?.dopamina,
-        });
-    } catch (err) {
-        res.status(500).json({ error: err.message, stack: err.stack });
-    }
-});
 
 
 // [DEBUG TEMPORAL] Probar LanguageSystem.generate()
-app.post('/api/language/generate', async (req, res) => {
-    try {
-        const { intent, maxTokens = 20 } = req.body;
-        if (!intent) return res.status(400).json({ error: 'intent requerido' });
-        
-        const ls = systemCore.modules.get('languageSystem');
-        if (!ls?.generate) {
-            return res.status(503).json({ error: 'LanguageSystem no disponible' });
-        }
-        
-        const result = await ls.generate(intent, { maxTokens });
-        res.json({ success: true, result });
-    } catch (err) {
-        res.status(500).json({ error: err.message, stack: err.stack });
-    }
-});
-
-app.get('/api/language/stats', (req, res) => {
-    const ls = systemCore.modules.get('languageSystem');
-    res.json({
-        success: !!ls,
-        stats: ls?.getStats?.() || null,
-        methods: ls ? Object.getOwnPropertyNames(Object.getPrototypeOf(ls)).filter(m => !m.startsWith('_')) : [],
-    });
-});
 
 
-app.post('/api/snn/rebuild-vectors', async (req, res) => {
-    try {
-        const bridge = languageNeuralBridge;
-        const result = await bridge.rebuildVectors();
-        res.json({ success: true, result });
-    } catch (err) {
-        res.status(500).json({ error: err.message });
-    }
-});
 
 
-app.post('/api/snn/regenerate-vocab', async (req, res) => {
-    try {
-        const bridge = languageNeuralBridge;
-        
-        const before = bridge.wordVectors.size;
-        const words = [...bridge.wordFreq.keys()];
-        
-        // LIMPIAR todo
-        bridge.wordVectors.clear();
-        
-        // REGENERAR con _encodeWord (crea Uint8Array(128))
-        let regenerated = 0;
-        for (const word of words) {
-            bridge._encodeWord(word);
-            regenerated++;
-        }
-        
-        // Verificar
-        const sample = ['hola', 'estoy', 'bien'];
-        const verification = {};
-        for (const w of sample) {
-            const vec = bridge.wordVectors.get(w);
-            verification[w] = {
-                type: vec?.constructor?.name,
-                length: vec?.length,
-                activeBits: vec ? Array.from(vec).filter(x => x > 0).length : 0,
-            };
-        }
-        
-        res.json({
-            success: true,
-            before,
-            after: bridge.wordVectors.size,
-            regenerated,
-            verification,
-        });
-    } catch (err) {
-        res.status(500).json({ error: err.message, stack: err.stack });
-    }
-});
 
 
-app.get('/api/snn/step-test', async (req, res) => {
-    try {
-        const word = req.query.word || 'hola';
-        const snn = systemCore.snnLanguageModel;
-        if (!snn) return res.status(503).json({ error: 'SNN no disponible' });
-        
-        const bridge = languageNeuralBridge;
-        const sub = snn._substrate;
-        
-        const initial = {
-            tick: sub.tick,
-            spikes: sub.spikesCurrent?.length || 0,
-            dopamina: sub.modulators?.dopamina,
-        };
-        
-        bridge.comprehendToSpikes(word, 20.0);
-        const currents = bridge.flush();
-        
-        const steps = [];
-        for (let i = 0; i < 20; i++) {
-            sub.step(null, i === 0 ? currents : null);
-            steps.push({
-                step: i,
-                tick: sub.tick,
-                spikes: sub.spikesCurrent?.length || 0,
-            });
-        }
-        
-        // Test: forzar corrientes más altas
-        bridge.comprehendToSpikes(word, 10.0);
-        const strongCurrents = bridge.flush();
-        
-        const stepsStrong = [];
-        for (let i = 0; i < 20; i++) {
-            sub.step(null, i === 0 ? strongCurrents : null);
-            stepsStrong.push({
-                step: i,
-                tick: sub.tick,
-                spikes: sub.spikesCurrent?.length || 0,
-            });
-        }
-        
-        res.json({
-            word,
-            initial,
-            currents: { size: currents.size, weight: 1.0 },
-            stepsNormal: steps.filter((_, i) => i < 3 || i === 19),
-            currentsStrong: { size: strongCurrents.size, weight: 10.0 },
-            stepsStrong: stepsStrong.filter((_, i) => i < 3 || i === 19),
-        });
-    } catch (err) {
-        res.status(500).json({ error: err.message, stack: err.stack });
-    }
-});
 
 
-app.get('/api/snn/predict-debug', async (req, res) => {
-    try {
-        const word = req.query.word || 'hola';
-        const snn = systemCore.snnLanguageModel;
-        if (!snn) return res.status(503).json({ error: 'SNN no disponible' });
-        
-        const bridge = languageNeuralBridge;
-        
-        // Estado antes
-        const before = {
-            dopamina: snn._substrate.modulators.dopamina,
-            tick: snn._substrate.tick,
-            spikes: snn._substrate.spikesCurrent?.length || 0,
-        };
-        
-        // Forzar dopamina neutra
-        snn._substrate.modulators.dopamina = 0.5;
-        
-        // Predict
-        const pred = snn._predictFromWord(word, { topK: 10, ticks: 10 });
-        
-        // Estado después
-        const after = {
-            dopamina: snn._substrate.modulators.dopamina,
-            tick: snn._substrate.tick,
-            spikes: snn._substrate.spikesCurrent?.length || 0,
-        };
-        
-        // Restaurar
-        snn._substrate.modulators.dopamina = before.dopamina;
-        
-        res.json({
-            word,
-            before,
-            after,
-            candidates: pred.candidates,
-            chosen: pred.chosen,
-            score: pred.score,
-            wordVecInfo: {
-                exists: bridge.wordVectors.has(word),
-                type: bridge.wordVectors.get(word)?.constructor?.name,
-                length: bridge.wordVectors.get(word)?.length,
-                activeBits: bridge.wordVectors.get(word) 
-                    ? Array.from(bridge.wordVectors.get(word)).filter(x => x > 0).length 
-                    : 0,
-            },
-        });
-    } catch (err) {
-        res.status(500).json({ error: err.message, stack: err.stack });
-    }
-});
 
 
-app.post('/api/snn/train-corpus', async (req, res) => {
-    try {
-        const snn = systemCore.snnLanguageModel;
-        if (!snn) return res.status(503).json({ error: 'SNN no disponible' });
-        
-        const { limit = 100, epochs = 1 } = req.body;
-        const fs = await import('fs');
-        const path = '/app/exports/training/corpus.jsonl';
-        
-        if (!fs.existsSync(path)) {
-            return res.status(404).json({ error: 'corpus.jsonl no existe' });
-        }
-        
-        const lines = fs.readFileSync(path, 'utf8').split('\n').filter(l => l.trim());
-        const toProcess = lines.slice(0, Math.min(limit, lines.length));
-        
-        let trained = 0;
-        let transitions = 0;
-        let errors = 0;
-        
-        for (const line of toProcess) {
-            try {
-                const ex = JSON.parse(line);
-                const text = (ex.userMessage || '') + ' ' + (ex.output || '');
-                if (text.trim().length < 5) continue;
-                
-                const tokens = text.toLowerCase()
-                    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-                    .replace(/[^a-z0-9\s]/g, ' ')
-                    .split(/\s+/).filter(w => w.length >= 2 && w.length <= 40);
-                
-                if (tokens.length < 2) continue;
-                
-                const result = await snn.trainSequence(tokens, { epochs });
-                transitions += result.transitions || 0;
-                trained++;
-            } catch (e) {
-                errors++;
-            }
-        }
-        
-        res.json({
-            success: true,
-            trained,
-            transitions,
-            errors,
-            stats: snn.getMetrics(),
-        });
-    } catch (err) {
-        res.status(500).json({ error: err.message, stack: err.stack });
-    }
-});
 
 
-app.get('/api/snn/output-ranking', async (req, res) => {
-    try {
-        const word = req.query.word || 'hola';
-        const snn = systemCore.snnLanguageModel;
-        if (!snn) return res.status(503).json({ error: 'SNN no disponible' });
-        
-        const bridge = languageNeuralBridge;
-        const sub = snn._substrate;
-        
-        bridge.comprehendToSpikes(word, 20.0);
-        const currents = bridge.flush();
-        
-        let maxSpikes = 0;
-        let bestStep = 0;
-        for (let i = 0; i < 20; i++) {
-            sub.step(null, i === 0 ? currents : null);
-            const s = sub.spikesCurrent?.length || 0;
-            if (s > maxSpikes) { maxSpikes = s; bestStep = i; }
-        }
-        
-        const pool = sub.populations.get('language_output');
-        const spikes = sub.spikesCurrent || [];
-        
-        let spikesInOutput = 0;
-        if (pool) {
-            const start = pool.start;
-            const end = pool.start + (pool.count || pool.size || 0);
-            for (const idx of spikes) {
-                if (idx >= start && idx < end) spikesInOutput++;
-            }
-        }
-        
-        const decoded = bridge.decodeFromSpikes();
-        
-        res.json({
-            word,
-            totalSpikes: spikes.length,
-            maxSpikes,
-            bestStep,
-            spikesInOutput,
-            poolExists: !!pool,
-            poolInfo: pool ? { start: pool.start, count: pool.count || pool.size } : null,
-            decoded,
-            wordVectorsSize: bridge.wordVectors.size,
-        });
-    } catch (err) {
-        res.status(500).json({ error: err.message, stack: err.stack });
-    }
-});
 
-app.post('/api/snn/save-checkpoint', async (req, res) => {
-    try {
-        const snn = systemCore.modules.get('snnLanguageModel') || systemCore.snnLanguageModel;
-        if (!snn) return res.status(503).json({ error: 'SNN no disponible' });
-        
-        // Solo guardar desde el SNN (que tiene transitions)
-        const result = await snn.saveCheckpoint('/app/exports/lang-neural/vocab-checkpoint.json');
-        
-        res.json({
-            success: true,
-            snn: result,
-            vocabSize: snn.getMetrics()?.vocabSize,
-            transitions: snn._transitions?.size || 0,
-        });
-    } catch (err) {
-        res.status(500).json({ error: err.message, stack: err.stack });
-    }
-});
 
-app.get('/api/snn/debug-predict', async (req, res) => {
-    try {
-        const word = req.query.word || 'hola';
-        const snn = systemCore.snnLanguageModel;
-        if (!snn) return res.status(503).json({ error: 'SNN no disponible' });
-        
-        const bridge = languageNeuralBridge;
-        const sub = snn._substrate;
-        
-        // Reset dopamina
-        const originalDopa = sub.modulators.dopamina;
-        sub.modulators.dopamina = 0.5;
-        
-        // 1. Codificar con replicas
-        const ok = bridge.comprehendToSpikes(word, 20.0, 2000);
-        
-        // 2. Flush
-        const currents = bridge.flush();
-        
-        // 3. Estado antes
-        const before = {
-            ok,
-            currentsSize: currents.size,
-            currentsSample: currents ? [...currents.entries()].slice(0, 5) : [],
-            spikesBefore: sub.spikesCurrent?.length || 0,
-        };
-        
-        // 4. Step × 10
-        const steps = [];
-        const poolOut = sub.populations.get('language_output');
-        for (let i = 0; i < 10; i++) {
-            sub.step(null, i === 0 ? currents : null);
-            const allSpikes = sub.spikesCurrent?.length || 0;
-            let outSpikes = 0;
-            if (poolOut && sub.spikesCurrent) {
-                const start = poolOut.start;
-                const end = start + (poolOut.count || poolOut.size || 0);
-                for (const idx of sub.spikesCurrent) {
-                    if (idx >= start && idx < end) outSpikes++;
-                }
-            }
-            steps.push({ step: i, allSpikes, outSpikes });
-        }
-        
-        // 5. Leer output
-        const candidates = snn._readOutputRanking(10);
-        const decoded = bridge.decodeFromSpikes();
-        
-        // Restaurar
-        sub.modulators.dopamina = originalDopa;
-        
-        res.json({
-            word,
-            before,
-            steps,
-            candidates,
-            decoded,
-            poolOutExists: !!poolOut,
-            poolOutInfo: poolOut ? { start: poolOut.start, count: poolOut.count || poolOut.size } : null,
-        });
-    } catch (err) {
-        res.status(500).json({ error: err.message, stack: err.stack });
-    }
-});
+
 
 // [FASE 1] API de conocimiento del SNN
-app.get('/api/snn/knowledge', (req, res) => {
-    const snn = systemCore.snnLanguageModel;
-    if (!snn) return res.status(503).json({ error: 'SNN no disponible' });
-    
-    res.json({
-        success: true,
-        stats: snn.getTransitionStats(),
-        vocabularySize: snn.getVocabulary().length,
-        transitionsSize: snn.getTransitions().length,
-    });
-});
 
-app.get('/api/snn/vocabulary', (req, res) => {
-    const snn = systemCore.snnLanguageModel;
-    if (!snn) return res.status(503).json({ error: 'SNN no disponible' });
-    
-    const limit = parseInt(req.query.limit) || 50;
-    const vocab = snn.getVocabulary()
-        .sort((a, b) => b.frequency - a.frequency)
-        .slice(0, limit);
-    
-    res.json({ success: true, count: vocab.length, vocabulary: vocab });
-});
 
-app.get('/api/snn/transitions', (req, res) => {
-    const snn = systemCore.snnLanguageModel;
-    if (!snn) return res.status(503).json({ error: 'SNN no disponible' });
-    
-    const limit = parseInt(req.query.limit) || 50;
-    const transitions = snn.getTransitions()
-        .sort((a, b) => b.count - a.count)
-        .slice(0, limit);
-    
-    res.json({ success: true, count: transitions.length, transitions });
-});
 
-app.get('/api/snn/cooccurrence/:word', (req, res) => {
-    const snn = systemCore.snnLanguageModel;
-    if (!snn) return res.status(503).json({ error: 'SNN no disponible' });
-    
-    const word = req.params.word;
-    res.json({
-        success: true,
-        word,
-        frequency: snn.getWordFrequency(word),
-        outgoing: snn.getCooccurrence(word),
-        incoming: snn.getPredecessors(word),
-    });
-});
 
 app.post('/api/sal/extract-from-snn', async (req, res) => {
     try {
@@ -7140,18 +6336,6 @@ app.get('/api/cwm/language-rules', (req, res) => {
     }
 });
 
-app.post('/api/snn/build-embeddings', async (req, res) => {
-    try {
-        const snn = systemCore.modules.get('snnLanguageModel') || systemCore.snnLanguageModel;
-        if (!snn?._buildSemanticEmbeddings) {
-            return res.status(503).json({ error: 'SNN no disponible' });
-        }
-        const result = snn._buildSemanticEmbeddings();
-        res.json({ success: true, result });
-    } catch (err) {
-        res.status(500).json({ error: err.message, stack: err.stack });
-    }
-});
 app.use((err, req, res, next) => {
         console.error('❌ Express error:', err.message);
         if (res.headersSent) return next(err);
@@ -7321,7 +6505,6 @@ app.listen(PORT, HOST, () => {
 ║   🛠️  /api/scripts/*  (dashboard de scripts)              ║
 ║   🧹 /api/life/clean-caches (admin)                       ║
 ║   🔍 /api/debug/subscriptions  (quién escucha qué)        ║
-║   🎓 /api/training/*  (corpus + style mining)             ║
 ║   🎛️  /api/apicc/*  (API Control Center + tools)          ║
 ║   Env: ${NODE_ENV.padEnd(48)}║
 ║   Neural: ${(process.env.NEURAL_SCALE || 'medium').padEnd(45)}║
@@ -7437,17 +6620,6 @@ async function shutdown(reason, exitCode = 0) {
 
     try { thoughtPipeline.stop(); } catch (_) {}
 
-    await _shutdownPhase('trainingCorpus.shutdown', async () => {
-        if (trainingCorpus?.shutdown) {
-            await trainingCorpus.shutdown();
-        }
-    }, 5000);
-
-    await _shutdownPhase('styleMiner.shutdown', async () => {
-        if (styleMiner?.shutdown) {
-            await styleMiner.shutdown();
-        }
-    }, 3000);
 
     await _shutdownPhase('locationAwareness.flush', async () => {
         const la = systemCore.modules.get('locationAwareness');

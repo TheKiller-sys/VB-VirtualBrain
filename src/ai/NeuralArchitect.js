@@ -85,10 +85,12 @@
 // V3.1 (conservados): injectSleepCurrents, thresholds.
 
 import { NeuralSubstrate, NEURON_TYPES } from './NeuralSubstrate.js';
-import { languageNeuralBridge } from './LanguageNeuralBridge.js';
 import { systemCore } from '../core/SystemCore.js';
 import { tuning } from '../config/tuning.js';
 import { homeostaticController } from './HomeostaticController.js';
+import { NeuralClock } from './NeuralClock.js';
+import { NeuralMetrics } from './NeuralMetrics.js';
+import { LanguageLearning } from '../neural/LanguageLearning.js';
 
 // ============================================================
 // CONSTANTES DE SUEÑO
@@ -620,6 +622,21 @@ export class NeuralArchitect {
         // [V4.0] Referencia al controlador homeostático
         this.homeostatic = homeostaticController;
 
+        // ============================================================
+        // [F2] RESCATES LEGACY: DESACTIVADOS
+        // ============================================================
+        // El audit (F9) identificó 8 mecanismos de homeostasis
+        // compitiendo. En el sustrato ya están apagados; aquí se
+        // apagan los del arquitecto:
+        //   · _excitationWatchdog()
+        //   · _applyContinuousEICorrection()
+        //   · _maybeRunHomeostasis() → poda neuronas "silenciosas"
+        //   · _applyMinimumExcitationRescue()
+        //   · _handleHypoexcitationRescue()
+        // La estabilidad la dan: conductancia real (F1), iSTDP + BCM
+        // (F3) y plasticidad intrínseca (F2).
+        this._legacyRescues = false;
+
         this.state = {
             health: 1.0,
             meanSpikeRate: 0,
@@ -836,6 +853,64 @@ export class NeuralArchitect {
         this._emergentEmotionDetector = new EmergentEmotionDetector(this.substrate);
         this.behavioralReadout = new BehavioralReadout(this.substrate);
 
+        // ============================================================
+        // [F5/F8] APRENDIZAJE DE LENGUAJE
+        // ============================================================
+        // Las poblaciones language_input / language_hidden /
+        // language_output estaban huérfanas (audit F7). Ahora se
+        // cablean: k-WTA de entrada + decodificador lineal entrenado
+        // con regla delta + R-STDP sobre las sinapsis reales.
+        try {
+            const pin = this.substrate.populations.get('language_input');
+            const pout = this.substrate.populations.get('language_output');
+            const phid = this.substrate.populations.get('language_hidden');
+            if (pin && pout && phid) {
+                this.language = new LanguageLearning({
+                    inputStart: pin.start,
+                    inputCount: pin.end - pin.start,
+                    hiddenStart: phid.start,
+                    hiddenCount: phid.end - phid.start,
+                    outputStart: pout.start,
+                    outputCount: pout.end - pout.start,
+                });
+                this.language.ingestText(
+                    'el cerebro aprende la neurona dispara el sueño consolida ' +
+                    'la memoria se reorganiza el dolor es una señal ' +
+                    'la recompensa motiva la conducta'
+                );
+                // [CALIBRACIÓN] El circuito de lenguaje recibe K_WTA
+                // activas, no las ~430 de la red completa. Sin ganancia
+                // la señal no cruza el umbral (medido: hidden=0 spikes).
+                const _g = Number(process.env.NEURO_LANG_GAIN) || 3;
+                const boosted = this.language.boostSynapses(this.substrate, _g);
+                console.log(`   · Lenguaje: ${this.language.inputCount} neuronas de entrada, ` +
+                    `${this.language.outputCount} de salida, ` +
+                    `${boosted} sinapsis con ganancia 3×`);
+            }
+        } catch (err) {
+            console.warn(`⚠️ LanguageLearning no inicializado: ${err.message}`);
+            this.language = null;
+        }
+
+        // ============================================================
+        // [F0] RELOJ NEURAL REAL + MÉTRICAS EN Hz
+        // ============================================================
+        // stepMs = tiempo BIOLÓGICO que representa un tick del sustrato.
+        // Con neural.dtMs = 1.0 → 1 tick = 1 ms simulado (antes eran 25 ms
+        // porque el bucle capaba a 20 ticks sin acumular el sobrante).
+        // maxSubstepsPerGovern = presupuesto de CPU por govern.
+        {
+            const _stepMs = Number(tuning('neural.dtMs', 1.0)) || 1.0;
+            const _maxSubs = tuning('neural.maxTicksPerGovern', {})[scaleKey] ?? 20;
+            this.clock = new NeuralClock({
+                stepMs: _stepMs,
+                maxSubstepsPerGovern: _maxSubs,
+                maxDebtMs: 2000,
+            });
+            this.metrics = new NeuralMetrics({ dtMs: _stepMs });
+            console.log(`   · Reloj neural: ${_stepMs} ms/tick, máx ${_maxSubs} ticks/govern`);
+        }
+
         const warmupDurationMs = tuning('neural.warmupDurationMs', {})[scaleKey] || 0;
         const warmupCurrent = tuning('neural.warmupCurrent', {})[scaleKey] || 0;
 
@@ -892,7 +967,7 @@ export class NeuralArchitect {
         }
         const realCount = this.substrate.populations.size;
         console.log(`   ✓ ${realCount}/${plan.populations.length} poblaciones creadas (${this.substrate.nNeurons} neuronas, ${Date.now() - tPop0}ms)`);
-        try { languageNeuralBridge.attach(this.substrate, this); } catch (e) { console.warn('[LangNeural] attach falló:', e.message); }
+        // [LENGUAJE-ELIMINADO] bridge neural de lenguaje retirado.
 
         // [FIX-PROPORCIONAL] Reparto proporcional de sinapsis
         const _validP = plan.projections.filter(p =>
@@ -1128,8 +1203,28 @@ export class NeuralArchitect {
             this._addCurrent('cortex_l23', -0.5);
             this._addCurrent('cortex_l5', -0.5);
             this._addCurrent('cortex_l6', -0.3);
-            this._addCurrent('hippocampus_ca1', -0.3);
-            this._addCurrent('hippocampus_ca3', -0.3);
+
+            // [§3-NEW P0] CONFLICTO SUAÑO/SWR. El sueño profundo es la fase
+            // donde DEBE ocurrir la sharp wave, pero este bloque hiperpolariza
+            // CA1/CA3 (−0.3) justo mientras el SWR intenta despolarizarlas:
+            // los dos efectos se cancelan y CA1 no dispara.
+            // Biología: el ripple SÍ lleva inhibición perisomática fuerte
+            // (ya la aporta interneurons_fs a +2.0), pero las piramidales
+            // disparan igualmente porque el ripple va montado sobre la
+            // despolarización de la sharp wave. Lo que no puede haber es
+            // hiperpolarización tónica del target durante el evento.
+            const eng = this.substrate?.engramStore;
+            const swrActive = !!(eng && (eng._activeReplay ||
+                (eng._replayQueue && eng._replayQueue.length > 0)));
+
+            if (!swrActive) {
+                this._addCurrent('hippocampus_ca1', -0.3);
+                this._addCurrent('hippocampus_ca3', -0.3);
+            } else {
+                // Envolvente despolarizante de la sharp wave sobre CA1.
+                this._addCurrent('hippocampus_ca1', +0.5);
+                this._addCurrent('hippocampus_ca3', +0.5);
+            }
             this._addCurrent('hippocampus_dg', -0.2);
 
             this._addCurrent('striatum', -0.3);
@@ -1443,9 +1538,22 @@ export class NeuralArchitect {
         this._injectExternalCurrents(input);
         this._adaptToResourcePressure(input);
 
-        const maxTicks = tuning('neural.maxTicksPerGovern', {})[this.scaleKey] ?? 30;
-        const rawTicks = Math.max(1, Math.round(safeDtMs / this.substrate.dt));
-        const ticks = Math.min(maxTicks, rawTicks);
+        // ============================================================
+        // [F0] SUBPASOS BIOLÓGICOS — los decide el reloj, no la carga
+        // ============================================================
+        // Antes: ticks = min(maxTicks, round(safeDtMs / dt)), sin acumulador.
+        // Con dtMs≈500 y cap 20 → cada tick valía 25 ms simulados.
+        // Ahora: NeuralClock.advance() ejecuta floor(acumulado / stepMs)
+        // limitado al presupuesto, y CONSERVA el sobrante para el siguiente
+        // govern. El paso biológico es constante (1 ms); si la CPU no
+        // alcanza, el tiempo simulado se atrasa (visible en `clock.debtMs`)
+        // en vez de deformar la dinámica.
+        const ticks = this.clock
+            ? this.clock.advance(safeDtMs)
+            : Math.min(
+                tuning('neural.maxTicksPerGovern', {})[this.scaleKey] ?? 30,
+                Math.max(1, Math.round(safeDtMs / this.substrate.dt))
+              );
 
         // ============================================================
         // [V4.1] CORRECCIÓN DENTRO DEL LOOP
@@ -1465,10 +1573,6 @@ export class NeuralArchitect {
         const BG_NOISE_PCT = 0.05;  // 5% de neuronas por tick
         for (let t = 0; t < ticks; t++) {
             let _inject = null;
-            if (t === 0 && languageNeuralBridge.isAttached) {
-                _inject = languageNeuralBridge.flush();
-                _langBufConsumed = true;
-            }
             // [TICKS-FIX] Si no hay input específico, inyectar ruido de fondo
             if (!_inject || (_inject instanceof Float32Array && _inject.every(v => v === 0))) {
                 _inject = new Float32Array(nNeurons);
@@ -1478,17 +1582,21 @@ export class NeuralArchitect {
                     _inject[idx] = (Math.random() - 0.5) * 2 * BG_NOISE_AMP;
                 }
             }
-            this.substrate.step(null, _inject);
-            this._applyContinuousEICorrection();
+            const _spikesNow = this.substrate.step(null, _inject);
+            // [F0] alimentar métricas con el conteo real de spikes de este ms
+            if (this.metrics) this.metrics.sample(_spikesNow);
+            // [F2] corrección E/I continua DESACTIVADA (rescate legacy).
+            if (this._legacyRescues) this._applyContinuousEICorrection();
         }
-        if (_langBufConsumed && languageNeuralBridge.isAttached) {
-            const _decoded = languageNeuralBridge.decodeFromSpikes();
-            if (_decoded) {
-                try {
-                    systemCore.dispatchEvent?.('language_decoded_from_spikes', _decoded);
-                } catch (_) {}
-            }
+
+        // [F0] Métricas neurofisiológicas en unidades reales (Hz, Fano, branching).
+        // compute() usa la ventana de 1 s simulado; el coste es O(ventana).
+        if (this.metrics && this.clock) {
+            try {
+                this.metrics.compute(this.substrate.nNeurons, this.substrate, this.clock.simTimeMs);
+            } catch (_) {}
         }
+        // [LENGUAJE-ELIMINADO] decodificación de spikes a lenguaje retirada.
 
         // [V4.1] Stress decay desacoplado del ciclo de corrección.
         // Garantiza que el estrés decaiga aunque estemos en
@@ -1511,11 +1619,19 @@ export class NeuralArchitect {
         } catch (_) {}
 
         this._updateAggregateState(input);
-        this._excitationWatchdog();
-        this._maybeRunHomeostasis(input);
-        this._maybePrune(input);
-        this._maybeGrow(input);
-        this._maybeReplay(input);
+        // [F2] Rescates legacy gateados. Con conductancia real (F1),
+        // iSTDP+BCM (F3) y plasticidad intrínseca (F2) la red se
+        // autorregula; estos parches la sobrecorregían.
+        if (this._legacyRescues) {
+            this._excitationWatchdog();
+            this._maybeRunHomeostasis(input);
+            this._maybePrune(input);
+            this._maybeGrow(input);
+            // [§6-P0c] El replayer viejo (hash + v=30 al azar) sólo
+            // puede correr en modo legacy. El replay real es el SWR de
+            // EngramStore dentro del sustrato (sólo en sueño).
+            this._maybeReplay(input);
+        }
 
         this._affectiveCacheAt = 0;
 
@@ -1540,6 +1656,9 @@ export class NeuralArchitect {
             emergentEmotions,
             safeDtMs,
             ticks,
+            // [F0] diagnóstico del reloj y métricas reales del sustrato
+            clock: this.clock ? this.clock.snapshot() : null,
+            metrics: this.metrics ? this.metrics.snapshot() : null,
         };
     }
 
@@ -2657,6 +2776,9 @@ export class NeuralArchitect {
             built: this.built,
             scale: this.scale,
             scaleKey: this.scaleKey,
+            // [F0] reloj neural real + métricas neurofisiológicas en Hz
+            clock: this.clock ? this.clock.snapshot() : null,
+            metrics: this.metrics ? this.metrics.snapshot() : null,
             health: +this.state.health.toFixed(3),
             // [V4.1] Desglose de health
             healthBreakdown: {

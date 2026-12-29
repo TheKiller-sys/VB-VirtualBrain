@@ -36,5 +36,9 @@
   },
   "engines": {
     "node": ">=18.0.0"
+  },
+  "allowScripts": {
+    "sqlite3@5.1.7": true,
+    "bcrypt@5.1.1": true
   }
 }

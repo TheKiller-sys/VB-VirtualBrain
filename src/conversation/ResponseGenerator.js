@@ -1315,7 +1315,7 @@ export class ResponseGenerator {
 
     _recordTrainingExample({ source, input, mode, text, generationContext, llmReason }) {
         try {
-            const tc = systemCore.modules.get('trainingCorpus');
+
             if (!tc || typeof tc.recordExample !== 'function') {
                 if (!tc || (typeof tc.recordLLMResponse !== 'function' &&
                             typeof tc.recordComposerResponse !== 'function')) {
