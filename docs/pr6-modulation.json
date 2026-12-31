@@ -1,0 +1,65 @@
+{
+  "at": "2026-12-31T02:22:33.438Z",
+  "pass": 7,
+  "total": 7,
+  "rest": {
+    "mod": {
+      "emotional": {},
+      "cognitive": {
+        "atencion": 2.176
+      }
+    },
+    "stats": {
+      "at": 1798683738467,
+      "applied": 2,
+      "skipped": [
+        "emotional:empty",
+        "biochemical:empty",
+        "motivation:empty",
+        "motor:empty"
+      ],
+      "safetyFactor": 1,
+      "aff": {
+        "fear": 0,
+        "reward": 0
+      }
+    }
+  },
+  "stim": {
+    "peakFear": 0.532,
+    "miedo": 9.173,
+    "appliedMax": 6,
+    "skipped": []
+  },
+  "streak": {
+    "cognitive": {
+      "sign": 1,
+      "n": 27
+    },
+    "memory": {
+      "sign": 1,
+      "n": 16
+    },
+    "emotional": {
+      "sign": 1,
+      "n": 18
+    },
+    "biochemical": {
+      "sign": 1,
+      "n": 16
+    },
+    "motivation": {
+      "sign": 1,
+      "n": 10
+    },
+    "motor": {
+      "sign": 1,
+      "n": 12
+    }
+  },
+  "recoverSecs": 3,
+  "ab": {
+    "maxV1": 0.62208,
+    "maxV2": 7.0416
+  }
+}

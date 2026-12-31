@@ -561,7 +561,17 @@ export class ConsciousnessSystem {
         const top = this.workspace[0];
         if (!top) return;
 
-        const effectiveSalience = top.salience * this.state.arousal;
+        // [PR-9 / T8.1] Gating oscilatorio: la admisión al espacio consciente
+        // se modula por la misma ganancia theta-gamma que usa WM2.
+        // Antes la banda oscilatoria se calculaba y ningún consumidor la leía.
+        let admissionGain = 1;
+        try {
+            const g = systemCore.neuralArchitect?.substrate?.admissionGain;
+            if (Number.isFinite(g)) admissionGain = Math.max(0, Math.min(1, g));
+        } catch (_) {}
+        this._lastAdmissionGain = admissionGain;
+
+        const effectiveSalience = top.salience * this.state.arousal * admissionGain;
         if (effectiveSalience > 0.55) {
             this._ignite(top);
         }

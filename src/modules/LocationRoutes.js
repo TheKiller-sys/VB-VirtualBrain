@@ -2,7 +2,6 @@
 // V1.0 — Endpoints HTTP para el flujo de consentimiento + ubicación.
 //
 // Se monta desde server.js con:
-//   import { registerLocationRoutes } from './src/modules/LocationRoutes.js';
 //   registerLocationRoutes(app);
 //
 // Endpoints:

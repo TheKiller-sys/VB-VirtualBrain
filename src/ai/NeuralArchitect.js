@@ -90,7 +90,8 @@ import { tuning } from '../config/tuning.js';
 import { homeostaticController } from './HomeostaticController.js';
 import { NeuralClock } from './NeuralClock.js';
 import { NeuralMetrics } from './NeuralMetrics.js';
-import { LanguageLearning } from '../neural/LanguageLearning.js';
+// [PR-9 / T8.4] LanguageLearning ya no se importa: language_* eliminado.
+import { evaluateDerived, MODULATION as READOUT_MODULATION, READS as READOUT_READS } from '../config/neuralReadout.js';
 
 // ============================================================
 // CONSTANTES DE SUEÑO
@@ -210,10 +211,18 @@ export const ARCHITECTURE_PLANS = Object.freeze({
     cortex: {
         populations: [
             { name: 'input_sensory', type: 'RS', proportion: 0.08, role: 'input', targetMods: { acetilcolina: 0.3 } },
-            // [SNN-LANG] Poblaciones de lenguaje
-            { name: 'language_input',  type: 'RS', proportion: 0.04, role: 'language_input',  targetMods: { acetilcolina: 0.4 } },
-            { name: 'language_hidden', type: 'RS', proportion: 0.06, role: 'language_hidden', targetMods: { dopamina: 0.2 } },
-            { name: 'language_output', type: 'CH', proportion: 0.03, role: 'language_output', targetMods: { dopamina: 0.3 } },
+            // [PR-5 / T4.1] Poblaciones de ENTRADA dedicadas. Rompen el lazo
+            // entrada==efector: el estímulo ya no escribe en la misma población
+            // de la que se lee fear (amygdala_ce).
+            { name: 'input_affective', type: 'RS', proportion: 0.02, role: 'input_affective', targetMods: { noradrenalina: 0.4 } },
+            { name: 'input_cognitive', type: 'RS', proportion: 0.02, role: 'input_cognitive', targetMods: { acetilcolina: 0.3 } },
+            { name: 'input_social',    type: 'RS', proportion: 0.01, role: 'input_social',    targetMods: { oxitocina: 0.3 } },
+            // [PR-9 / T8.4] language_input/hidden/output ELIMINADAS.
+            // Decisión (a) del plan: eran 13 % de las neuronas recibiendo sólo
+            // ruido de fondo (la única entrada era el ruido de :1577-1584, y el
+            // puente neural de lenguaje estaba retirado en :1003 y :1649).
+            // Reconectarlas es un proyecto en sí; eliminarlas limpia la
+            // estadística de la red y libera el 13 % del plan.
             { name: 'input_thalamic', type: 'TC', proportion: 0.04, role: 'relay', targetMods: { acetilcolina: 0.2 } },
             { name: 'cortex_l23', type: 'RS', proportion: 0.14, role: 'cortex', targetMods: { dopamina: 0.2, acetilcolina: 0.3 } },
             { name: 'cortex_l5', type: 'IB', proportion: 0.08, role: 'output_cortex', targetMods: { dopamina: 0.3 } },
@@ -238,13 +247,8 @@ export const ARCHITECTURE_PLANS = Object.freeze({
         ],
         projections: [
             { from: 'input_sensory', to: 'cortex_l23', prob: 0.15, weightRange: [0.3, 0.7], delayRange: [2, 8] },
-            // [SNN-LANG] Conexiones del puente de lenguaje
-            { from: 'language_input',  to: 'language_hidden', prob: 0.30, weightRange: [0.2, 0.6], delayRange: [1, 3] },
-            { from: 'language_hidden', to: 'language_hidden', prob: 0.15, weightRange: [0.2, 0.5], delayRange: [1, 3] },
-            { from: 'language_hidden', to: 'language_output', prob: 0.35, weightRange: [0.3, 0.7], delayRange: [1, 3] },
-            { from: 'language_hidden', to: 'cortex_l23',      prob: 0.10, weightRange: [0.2, 0.4], delayRange: [2, 5] },
-            { from: 'cortex_l23',      to: 'language_hidden', prob: 0.08, weightRange: [0.2, 0.4], delayRange: [2, 5] },
-            { from: 'hippocampus_ca1', to: 'language_hidden', prob: 0.12, weightRange: [0.3, 0.6], delayRange: [3, 8] },
+            // [PR-9 / T8.4] Proyecciones del puente de lenguaje eliminadas
+            // junto con sus poblaciones (opción (a) del plan).
             { from: 'input_thalamic', to: 'cortex_l23', prob: 0.2, weightRange: [0.4, 0.8], delayRange: [1, 5] },
             { from: 'cortex_l23', to: 'cortex_l5', prob: 0.12, weightRange: [0.3, 0.6], delayRange: [2, 6] },
             { from: 'cortex_l5', to: 'cortex_l6', prob: 0.1, weightRange: [0.3, 0.5], delayRange: [2, 6] },
@@ -263,6 +267,12 @@ export const ARCHITECTURE_PLANS = Object.freeze({
             { from: 'hippocampus_ca1', to: 'cortex_l23', prob: 0.1, weightRange: [0.3, 0.6], delayRange: [5, 15] },
             { from: 'hippocampus_ca3', to: 'hippocampus_ca3', prob: 0.03, weightRange: [0.3, 0.7], delayRange: [2, 5] },
             { from: 'input_sensory', to: 'amygdala_la', prob: 0.1, weightRange: [0.4, 0.8], delayRange: [3, 8] },
+            // [PR-5 / T4.1] Feedforward desde las entradas dedicadas.
+            { from: 'input_affective', to: 'amygdala_la', prob: 0.15, weightRange: [0.4, 0.8], delayRange: [3, 8] },
+            { from: 'input_affective', to: 'amygdala_ba', prob: 0.10, weightRange: [0.4, 0.8], delayRange: [3, 8] },
+            { from: 'input_cognitive', to: 'cortex_l23', prob: 0.12, weightRange: [0.3, 0.6], delayRange: [3, 8] },
+            // Inhibición feedforward anti-runaway
+            { from: 'interneurons_fs', to: 'input_affective', prob: 0.05, weightRange: [0.4, 0.7], delayRange: [1, 3] },
             { from: 'cortex_l23', to: 'amygdala_la', prob: 0.12, weightRange: [0.3, 0.6], delayRange: [3, 8] },
             { from: 'amygdala_la', to: 'amygdala_ba', prob: 0.2, weightRange: [0.4, 0.7], delayRange: [2, 5] },
             { from: 'amygdala_ba', to: 'amygdala_ce', prob: 0.2, weightRange: [0.4, 0.7], delayRange: [2, 5] },
@@ -541,6 +551,27 @@ class BehavioralReadout {
 
         if (!this.substrate) return this._cache;
 
+        // ============================================================
+        // [PR-4 / T3.1] READOUT NEURAL CORRECTO
+        //   - v2: honra spec.normalize (antes se ignoraba), calibra por
+        //     población con rateRefHz y usa log1p (no binario).
+        //   - rateEMA está en spikes/ms (spikesThisTick/count, dt=1ms)
+        //     ⇒ Hz = rateEMA * 1000.
+        //   - Escala log1p: 1 Hz→0.40, 5 Hz→0.70, 10 Hz→0.80, 25 Hz→0.93
+        //     con ref=5.
+        // ============================================================
+        const v2 = tuning('neural.readout.v2', false) === true;
+        const log1p = tuning('neural.readout.log1p', true) !== false;
+        const refs = tuning('neural.readout.rateRefHz', {}) || {};
+        // [PR-4 / T3.1-FIX] TECHO DEL READOUT.
+        // Con `ref = p50` el techo (2×ref) quedaba en 0.74 Hz para amygdala_ce
+        // y bajo amenaza sostenida la población llega a 12.4 Hz → fear se
+        // saturaba en 1.000 (loop-test C: over0.9 = 2/6). El techo se calibra
+        // con el p95 EMPÍRICO MÁXIMO entre condiciones (no un número a mano):
+        // 2×p95 = 2×12.4354 = 24.87 Hz ⇒ amenaza 12.4 Hz → fear ≈ 0.80,
+        // y el umbral 0.25 se alcanza con ~2 Hz. Es la escala de la
+        // normalización, NO un clamp: la señal no se recorta.
+        const ceils = tuning('neural.readout.rateCeilHz', {}) || {};
         const cfg = tuning('neural.behavioralReadout.signals', {});
         const out = {};
 
@@ -548,11 +579,22 @@ class BehavioralReadout {
             const act = this.substrate.activity.get(spec.population);
             if (!act) continue;
 
-            let v = act.rateEMA;
-            const norm = 1 / 0.1;
-            v = Math.min(1, v * norm);
-
-            if (spec.mapping === 'inverse') v = 1 - v;
+            let v;
+            if (v2) {
+                const hz = Math.max(0, act.rateEMA * 1000);
+                const ref = Number.isFinite(refs[spec.population]) ? refs[spec.population] : 5;
+                const ceil = Number.isFinite(ceils[spec.population])
+                    ? ceils[spec.population]
+                    : ref * 2;
+                v = log1p
+                    ? Math.log1p(hz) / Math.log1p(Math.max(1e-6, ceil))
+                    : Math.min(1, hz / Math.max(1e-6, ceil));
+                if (spec.mapping === 'inverse') v = 1 - v;
+                v = Math.max(0, Math.min(1, v));
+            } else {
+                v = Math.min(1, act.rateEMA * (1 / 0.1));
+                if (spec.mapping === 'inverse') v = 1 - v;
+            }
 
             out[name] = +v.toFixed(4);
 
@@ -783,6 +825,22 @@ export class NeuralArchitect {
     }
 
     initialize(characterConfig = {}) {
+        // [PR-11 / T10.5] DEPENDENCIAS INYECTADAS, NO RESUELTAS POR globalThis.
+        // Antes: dentro del hot-path (govern) se hacía
+        //   (typeof systemCore !== 'undefined' && systemCore) || globalThis.systemCore || globalThis.__cerebroSystemCore
+        // con un try/catch silencioso. Si faltaba, el tick de NTKinetics se
+        // saltaba sin decir nada.
+        // Ahora se captura UNA vez aquí y si falta se avisa ruidosamente.
+        this._deps = {
+            systemCore: (typeof systemCore !== 'undefined' && systemCore)
+                || globalThis.systemCore
+                || globalThis.__cerebroSystemCore
+                || null,
+        };
+        if (!this._deps.systemCore) {
+            console.error('⛔ NeuralArchitect.initialize: systemCore no disponible — el tick de NTKinetics NO se ejecutará.');
+        }
+
         const envBase = parseInt(process.env.NEURAL_BASE_NEURONS, 10);
         if (Number.isFinite(envBase) && envBase > 0) {
             this.config.baseNeuronCount = Math.min(envBase, 200000);
@@ -854,43 +912,14 @@ export class NeuralArchitect {
         this.behavioralReadout = new BehavioralReadout(this.substrate);
 
         // ============================================================
-        // [F5/F8] APRENDIZAJE DE LENGUAJE
+        // [PR-9 / T8.4] language_* ELIMINADO — opción (a) del plan.
         // ============================================================
-        // Las poblaciones language_input / language_hidden /
-        // language_output estaban huérfanas (audit F7). Ahora se
-        // cablean: k-WTA de entrada + decodificador lineal entrenado
-        // con regla delta + R-STDP sobre las sinapsis reales.
-        try {
-            const pin = this.substrate.populations.get('language_input');
-            const pout = this.substrate.populations.get('language_output');
-            const phid = this.substrate.populations.get('language_hidden');
-            if (pin && pout && phid) {
-                this.language = new LanguageLearning({
-                    inputStart: pin.start,
-                    inputCount: pin.end - pin.start,
-                    hiddenStart: phid.start,
-                    hiddenCount: phid.end - phid.start,
-                    outputStart: pout.start,
-                    outputCount: pout.end - pout.start,
-                });
-                this.language.ingestText(
-                    'el cerebro aprende la neurona dispara el sueño consolida ' +
-                    'la memoria se reorganiza el dolor es una señal ' +
-                    'la recompensa motiva la conducta'
-                );
-                // [CALIBRACIÓN] El circuito de lenguaje recibe K_WTA
-                // activas, no las ~430 de la red completa. Sin ganancia
-                // la señal no cruza el umbral (medido: hidden=0 spikes).
-                const _g = Number(process.env.NEURO_LANG_GAIN) || 3;
-                const boosted = this.language.boostSynapses(this.substrate, _g);
-                console.log(`   · Lenguaje: ${this.language.inputCount} neuronas de entrada, ` +
-                    `${this.language.outputCount} de salida, ` +
-                    `${boosted} sinapsis con ganancia 3×`);
-            }
-        } catch (err) {
-            console.warn(`⚠️ LanguageLearning no inicializado: ${err.message}`);
-            this.language = null;
-        }
+        // Las 3 poblaciones (13 % del plan) sólo recibían ruido de fondo y el
+        // puente neural de lenguaje estaba ya retirado (:1003, :1649). En vez
+        // de reconectar (proyecto en sí), se eliminan: recupera 13 % de
+        // neuronas y limpia la estadística de la red.
+        // LanguageLearning NO se instancia (no hay ciclo de entrenamiento).
+        this.language = null;
 
         // ============================================================
         // [F0] RELOJ NEURAL REAL + MÉTRICAS EN Hz
@@ -1471,9 +1500,11 @@ export class NeuralArchitect {
         // 4. Sincronizar resultado con BiochemicalSystem
         // Refs: Grace 1991, Jacobs & Azmitia 1992, Torres 2003
         try {
-            const sc = (typeof systemCore !== 'undefined' && systemCore)
-                       || globalThis.systemCore
-                       || globalThis.__cerebroSystemCore;
+            // [PR-11 / T10.5] dependencia inyectada en initialize() — sin
+            // globalThis en el hot-path. Fallback sólo si initialize() no corrió.
+            const sc = this._deps?.systemCore
+                || (typeof systemCore !== 'undefined' && systemCore)
+                || globalThis.systemCore;
             const pacemaker = sc?.modules?.get?.('pacemaker');
             const kinetics  = sc?.modules?.get?.('ntKinetics');
             const dtSec = safeDtMs / 1000;
@@ -1485,9 +1516,26 @@ export class NeuralArchitect {
                 }
                 kinetics.update(dtSec);
 
+                // [PR-3 / T2.3] RUTA ÚNICA: el snapshot de NTKinetics alimenta
+                // directamente al sustrato (nM + espejo 0..1). Biochemical deja
+                // de ser la fuente y pasa a proyección declarada.
+                const snap = kinetics.snapshot();
+                if (this.substrate?.applyKineticsSnapshot) {
+                    this.substrate.applyKineticsSnapshot(snap);
+                }
                 const bio = sc.modules.get('biochemical');
                 if (bio?.setFromKinetics) {
-                    bio.setFromKinetics(kinetics.snapshot());
+                    bio.setFromKinetics(snap);
+                }
+                // [PR-3 / T2.5] chemistry.v2: inyectar los deltas pendientes de
+                // modulación en NTKinetics (antes los recortaba el softMax de bio).
+                if (bio?.__pendingRelease) {
+                    const pend = bio.__pendingRelease;
+                    bio.__pendingRelease = {};
+                    for (const [nt, delta] of Object.entries(pend)) {
+                        if (!Number.isFinite(delta) || delta === 0) continue;
+                        kinetics.applyModulation(nt, delta);
+                    }
                 }
             }
         } catch (err) {
@@ -2016,6 +2064,20 @@ export class NeuralArchitect {
         }
     }
 
+    /**
+     * [PR-2 / T1.4] Balance excitación/inhibición del sustrato.
+     * CognitiveSystem.js:1114 lo buscaba con typeof === 'function' y la rama
+     * era muerta: _lastNeuralBalance siempre quedaba null.
+     */
+    getNeuralBalance() {
+        return {
+            excitation: this.state?.excitation ?? 0,
+            inhibition: this.state?.inhibition ?? 0,
+            balance: this.state?.excitationInhibitionBalance ?? 1,
+            health: this.state?.health ?? 1,
+        };
+    }
+
     getAffectiveState() {
         if (!this.built || !this.substrate) return null;
 
@@ -2024,6 +2086,10 @@ export class NeuralArchitect {
             return this._affectiveCache;
         }
 
+        // [PR-4 / T3.3] Las señales vienen de behavioralReadout (que usa
+        // tuning.neural.behavioralReadout.signals + neural.readout.rateRefHz).
+        // Los constructos derivados (panic/flow/agitation/grounding/fatigue)
+        // se calculan con DERIVED de src/config/neuralReadout.js — única tabla.
         let signals = {};
         try {
             signals = this.behavioralReadout?.read() || {};
@@ -2031,28 +2097,25 @@ export class NeuralArchitect {
 
         const state = this.state || {};
 
-        const fear = Math.max(0, Math.min(1, signals.fear ?? 0));
-        const reward = Math.max(0, Math.min(1, signals.reward ?? 0));
-        const alertness = Math.max(0, Math.min(1, signals.alertness ?? 0));
-        const calm = Math.max(0, Math.min(1, signals.calm ?? 0));
-        const focus = Math.max(0, Math.min(1, signals.focus ?? 0));
-        const memoryLoad = Math.max(0, Math.min(1, signals.memory_load ?? 0));
+        const base = {
+            fear:      Math.max(0, Math.min(1, signals.fear ?? 0)),
+            reward:    Math.max(0, Math.min(1, signals.reward ?? 0)),
+            alertness: Math.max(0, Math.min(1, signals.alertness ?? 0)),
+            calm:      Math.max(0, Math.min(1, signals.calm ?? 0)),
+            focus:     Math.max(0, Math.min(1, signals.focus ?? 0)),
+            memoryLoad: Math.max(0, Math.min(1, signals.memory_load ?? 0)),
+        };
 
         const excitation = state.excitationInhibitionBalance ?? 0.5;
         const health = state.health ?? 0.5;
         const coherence = Math.max(0, 1 - Math.abs(excitation - 0.5) * 2);
 
-        const neuralPanic = Math.min(1, fear * alertness * 1.5);
-        const neuralFlow = Math.min(1, focus * calm * 2);
-        const neuralAgitation = Math.max(0, excitation - 0.70);
-        const neuralGrounding = Math.min(1, calm * coherence * 1.5);
-        const neuralFatigue = Math.min(1, memoryLoad * (1 - calm * 0.5));
+        const derived = evaluateDerived({ ...base, excitation, coherence });
 
         const result = {
-            fear, reward, alertness, calm, focus, memoryLoad,
+            ...base,
             excitation, health, coherence,
-            neuralPanic, neuralFlow, neuralAgitation,
-            neuralGrounding, neuralFatigue,
+            ...derived,
             sleepMode: this._sleepModeActive,
             at: now,
         };
@@ -2062,79 +2125,44 @@ export class NeuralArchitect {
         return result;
     }
 
+    /**
+     * [PR-6 / T5.1] Modulación tabla-driven.
+     *
+     * Antes: 60 líneas de umbrales y factores escritos a mano (0.4/0.6/0.008…)
+     * en un switch. Ahora TODO sale de src/config/neuralReadout.js (MODULATION)
+     * y de tuning.neural.feedback.{v2,gainByModule,gainScale}.
+     *
+     *   v2=false → comportamiento legacy: factor puro (0..1), SIN escala de módulo.
+     *   v2=true  → delta = (señal − thr) × peso × gainByModule[módulo] × gainScale × safety
+     *
+     * El delta queda en la unidad del módulo destino:
+     *   emotional/cognitive/biochemical/motor/memory → 0..100
+     *   motivation                                  → 0..1   (peso 0.008)
+     */
     getModuleModulation(moduleName, safetyFactor = 1.0) {
         if (!this.built) return null;
         const aff = this.getAffectiveState();
         if (!aff) return null;
 
+        const table = READOUT_MODULATION[moduleName];
+        if (!table) return null;
+
+        const v2 = tuning('neural.feedback.v2', false) === true;
         const f = Math.max(0, Math.min(2, safetyFactor));
+        const gScale = Number(tuning('neural.feedback.gainScale', 1.0)) || 1.0;
+        const gMod = Number(tuning(`neural.feedback.gainByModule.${moduleName}`, 1.0)) || 1.0;
+        const eff = v2 ? gMod * gScale : 1.0;
+
         const m = {};
-        const {
-            fear, reward, alertness, calm, focus,
-            neuralPanic, neuralFlow, neuralAgitation,
-            neuralGrounding, neuralFatigue,
-        } = aff;
-
-        switch (moduleName) {
-            case 'emotional':
-                if (fear > 0.25) m.miedo = +(fear * 1.0 * f).toFixed(4);
-                if (alertness > 0.30) m.ansiedad = +(alertness * 0.8 * f).toFixed(4);
-                if (reward > 0.30) m.alegria = +(reward * 0.9 * f).toFixed(4);
-                if (calm > 0.30) m.confianza = +(calm * 0.6 * f).toFixed(4);
-                if (neuralPanic > 0.25) m.ira = +(neuralPanic * 0.7 * f).toFixed(4);
-                if (neuralFatigue > 0.30) m.tristeza = +(neuralFatigue * 0.5 * f).toFixed(4);
-                if (neuralGrounding > 0.40) m.aceptacion = +(neuralGrounding * 0.4 * f).toFixed(4);
-                break;
-
-            case 'cognitive':
-                if (focus > 0.30) m.atencion = +(focus * 1.0 * f).toFixed(4);
-                if (alertness > 0.40) m.carga = +(alertness * 0.7 * f).toFixed(4);
-                if (calm > 0.30) m.fluidez = +(calm * 0.6 * f).toFixed(4);
-                if (neuralFlow > 0.30) m.insight = +(neuralFlow * 0.5 * f).toFixed(4);
-                if (neuralAgitation > 0.20) m.bloqueo = +(neuralAgitation * 1.0 * f).toFixed(4);
-                if (neuralFatigue > 0.30) m.fatiga = +(neuralFatigue * 0.8 * f).toFixed(4);
-                break;
-
-            case 'biochemical':
-                if (reward > 0.30) m.dopamina = +(reward * 0.4 * f).toFixed(4);
-                if (fear > 0.35) m.cortisol = +(fear * 0.3 * f).toFixed(4);
-                if (alertness > 0.35) m.noradrenalina = +(alertness * 0.3 * f).toFixed(4);
-                if (calm > 0.35) m.serotonina = +(calm * 0.3 * f).toFixed(4);
-                if (calm > 0.40) m.gaba = +(calm * 0.2 * f).toFixed(4);
-                if (neuralPanic > 0.30) m.adrenalina = +(neuralPanic * 0.2 * f).toFixed(4);
-                break;
-
-            case 'motivation':
-                if (reward > 0.30) m.intensidadMotivacional = +(reward * 0.008 * f).toFixed(4);
-                if (focus > 0.40) m.intensidadMotivacional = +((m.intensidadMotivacional || 0) + focus * 0.005 * f).toFixed(4);
-                if (fear > 0.40) m.frustracion = +(fear * 0.006 * f).toFixed(4);
-                if (neuralFlow > 0.40) m.focoMotivacional = +(neuralFlow * 0.006 * f).toFixed(4);
-                break;
-
-            case 'motor':
-                if (fear > 0.30) m.tension = +(fear * 0.8 * f).toFixed(4);
-                if (alertness > 0.35) m.tension = +((m.tension || 0) + alertness * 0.6 * f).toFixed(4);
-                if (neuralFatigue > 0.30) m.fatiga = +(neuralFatigue * 0.7 * f).toFixed(4);
-                if (calm > 0.30) m.coordinacion = +(calm * 0.5 * f).toFixed(4);
-                break;
-
-            case 'memory':
-                if (focus > 0.30) m.consolidacion = +(focus * 0.8 * f).toFixed(4);
-                if (calm > 0.30) m.retrievalEficiencia = +(calm * 0.5 * f).toFixed(4);
-                break;
-
-            case 'personality':
-                if (reward > 0.50) m.extraversion = +(reward * 0.001 * f).toFixed(5);
-                if (fear > 0.50) m.neuroticismo = +(fear * 0.001 * f).toFixed(5);
-                break;
-
-            case 'initiative':
-                break;
-
-            default:
-                return null;
+        for (const [key, spec] of Object.entries(table)) {
+            const v = Number(aff[spec.from] ?? 0);
+            if (!Number.isFinite(v) || v <= spec.thr) continue;
+            const delta = v2
+                ? (v - spec.thr) * spec.gain * eff * f
+                : v * spec.gain * f;
+            if (!Number.isFinite(delta) || delta === 0) continue;
+            m[key] = +delta.toFixed(5);
         }
-
         return m;
     }
 
@@ -2261,43 +2289,64 @@ export class NeuralArchitect {
             }
         }
 
+        // [PR-4 / T4.2] Ganancias de aferencia nombradas (mV/ms) en
+        // tuning.neural.afferentGain. Mismos valores que los literales previos.
+        const AG = tuning('neural.afferentGain', {}) || {};
+        const ag = (k, d) => (Number.isFinite(AG[k]) ? AG[k] : d);
+
         const env = input.environment || input.environmental || {};
         if (Array.isArray(env.eventos)) {
             for (const ev of env.eventos.slice(-3)) {
                 const sev = typeof ev === 'object' ? (ev.severidad || 0) : 0;
                 if (sev > 0.3) {
-                    this._addCurrent('input_sensory', sev * 4 * sleepReduction);
-                    this._addCurrent('amygdala_la', sev * 3 * sleepReduction);
-                    if (sev > 0.7) this._addCurrent('brainstem_na', sev * 5 * sleepReduction);
+                    this._addCurrent('input_sensory', sev * ag('eventSensory', 4) * sleepReduction);
+                    this._addCurrent('amygdala_la', sev * ag('eventAmygdala', 3) * sleepReduction);
+                    if (sev > 0.7) this._addCurrent('brainstem_na', sev * ag('eventBrainstemNa', 5) * sleepReduction);
                 }
             }
         }
 
         if ((env.peligro ?? 0) > 40) {
-            this._addCurrent('amygdala_la', (env.peligro / 100) * 4 * sleepReduction);
-            this._addCurrent('brainstem_na', (env.peligro / 100) * 3 * sleepReduction);
+            this._addCurrent('amygdala_la', (env.peligro / 100) * ag('dangerAmygdala', 4) * sleepReduction);
+            this._addCurrent('brainstem_na', (env.peligro / 100) * ag('dangerBrainstemNa', 3) * sleepReduction);
         }
         if ((env.recompensas ?? 0) > 40) {
-            this._addCurrent('vta', (env.recompensas / 100) * 4 * sleepReduction);
-            this._addCurrent('striatum', (env.recompensas / 100) * 3 * sleepReduction);
+            this._addCurrent('vta', (env.recompensas / 100) * ag('rewardVta', 4) * sleepReduction);
+            this._addCurrent('striatum', (env.recompensas / 100) * ag('rewardStriatum', 3) * sleepReduction);
         }
 
+        // [PR-5 / T4.1] Romper el lazo entrada ≠ efector.
+        // cycleSafe=true → el estímulo entra por input_affective / input_cognitive
+        // (feedforward a amígdala/córtex) en vez de escribir en la MISMA población
+        // de la que se lee fear (amygdala_ce). cycleSafe=false → rollback a las
+        // dianas antiguas.
+        const cycleSafe = tuning('neural.cycleSafe', false) === true;
         const emo = input.emotional || {};
-        if ((emo.miedo ?? 0) > 50) this._addCurrent('amygdala_la', (emo.miedo / 100) * 3 * sleepReduction);
-        if ((emo.ira ?? 0) > 50) this._addCurrent('amygdala_ce', (emo.ira / 100) * 3 * sleepReduction);
-        if ((emo.alegria ?? 0) > 60) this._addCurrent('vta', (emo.alegria / 100) * 2 * sleepReduction);
+        if (cycleSafe) {
+            if ((emo.miedo ?? 0) > 50) this._addCurrent('input_affective', (emo.miedo / 100) * ag('emoMiedo', 3) * sleepReduction);
+            if ((emo.ira ?? 0) > 50) this._addCurrent('input_affective', (emo.ira / 100) * ag('emoIra', 3) * sleepReduction);
+        } else {
+            if ((emo.miedo ?? 0) > 50) this._addCurrent('amygdala_la', (emo.miedo / 100) * ag('emoMiedo', 3) * sleepReduction);
+            if ((emo.ira ?? 0) > 50) this._addCurrent('amygdala_ce', (emo.ira / 100) * ag('emoIra', 3) * sleepReduction);
+        }
+        if ((emo.alegria ?? 0) > 60) this._addCurrent('vta', (emo.alegria / 100) * ag('emoAlegria', 2) * sleepReduction);
 
         const cog = input.cognitive || {};
-        if ((cog.atencion ?? 0) > 60) this._addCurrent('cortex_l23', (cog.atencion / 100) * 1.5 * sleepReduction);
-        if ((cog.carga ?? 0) > 70) this._addCurrent('interneurons_fs', (cog.carga / 100) * 2 * sleepReduction);
+        if (cycleSafe) {
+            if ((cog.atencion ?? 0) > 60) this._addCurrent('input_cognitive', (cog.atencion / 100) * ag('cogAtencion', 1.5) * sleepReduction);
+            if ((cog.carga ?? 0) > 70) this._addCurrent('input_cognitive', (cog.carga / 100) * ag('cogCarga', 2) * sleepReduction);
+        } else {
+            if ((cog.atencion ?? 0) > 60) this._addCurrent('cortex_l23', (cog.atencion / 100) * ag('cogAtencion', 1.5) * sleepReduction);
+            if ((cog.carga ?? 0) > 70) this._addCurrent('interneurons_fs', (cog.carga / 100) * ag('cogCarga', 2) * sleepReduction);
+        }
 
         const mot = input.motivation?.state || {};
-        if ((mot.nivelActivacion ?? 0) > 0.5) this._addCurrent('striatum', mot.nivelActivacion * 2.5 * sleepReduction);
+        if ((mot.nivelActivacion ?? 0) > 0.5) this._addCurrent('striatum', mot.nivelActivacion * ag('motActivacion', 2.5) * sleepReduction);
 
         const internalAI = input._internalAI;
         if (internalAI?.lastSurprise > 0.5) {
-            this._addCurrent('cortex_l23', Math.min(4, internalAI.lastSurprise * 3) * sleepReduction);
-            this._addCurrent('input_sensory', Math.min(2, internalAI.lastSurprise * 2) * sleepReduction);
+            this._addCurrent('cortex_l23', Math.min(4, internalAI.lastSurprise * ag('surpriseCortex', 3)) * sleepReduction);
+            this._addCurrent('input_sensory', Math.min(2, internalAI.lastSurprise * ag('surpriseSensory', 2)) * sleepReduction);
         }
 
         // [NEUROSCIENCE V8.0] Homeostasis centralizada en govern() línea 1344. Llamada eliminada de este método legacy para evitar ReferenceError.

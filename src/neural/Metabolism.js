@@ -16,9 +16,16 @@
 //     y se repone por descanso. Cuando cae por debajo del 20 % el
 //     umbral de disparo sube (adaptación metabólica) — es lo que
 //     fuerza a la red a ser dispersa sin inventar rescates.
-//  2. Astrocyte: recaptación de glutamato compartida (extiende
-//     NTKinetics), spillover a espacio extrasináptico y liberación
-//     de gliotransmisores (ATP/D-serina) que modulan NMDA.
+//  2. Astrocyte: recaptación de glutamato compartida, spillover a
+//     espacio extrasináptico y liberación de gliotransmisores
+//     (ATP/D-serina) que modulan NMDA.
+//
+//     [PR-3 / T2.6] Unión con NTKinetics: el astrocito NO hereda de
+//     NTKinetics. La concentración media de sus compartimentos (0..10
+//     → ×10 = 0..100 nM) se empuja a NTKinetics.setConcentration(
+//     'glutamato', v) desde NeuralSubstrate, y SOLO con el flag
+//     chemistry.astrocyteSync activo. Con el flag apagado la unión
+//     no existe y la química no se toca.
 // ============================================================
 
 // [CALIBRADO] Unidades NORMALIZADAS POR NEURONA.

@@ -245,4 +245,5 @@ export class VolitionalThinking {
     emergencyProtocol() {}
 }
 
-// systemCore.registerModule('volition', new VolitionalThinking());
+// [PR-1 / T1.5] 'volition' se registra en el composition root (server.js:751).
+// Se eliminó el registerModule comentado para no duplicar la fuente de verdad.

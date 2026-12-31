@@ -36,16 +36,20 @@
  * Tabla de receptores. Es la especificidad que faltaba.
  * `effect` ∈ 'exc_gain' | 'inh_gain' | 'autoreceptor' | 'plasticity'
  */
+// [PR-3 / T2.2] Ki en nM (antes 0.30-0.55 sobre escala 0..1).
+// Se multiplicó por 100 para compartir unidad con NTKinetics (0..100 nM).
+// Invariante de escala de Hill: C^n/(C^n+Ki^n) no cambia si C y Ki se
+// multiplican por el mismo factor. Test lo protege a 1e-9.
 export const RECEPTORS = Object.freeze({
-    D1:      { nt: 'dopamina',      Ki: 0.35, n: 2, effect: 'exc_gain',    pops: ['striatum', 'cortex_l23', 'cortex_l5', 'motor_cortex'], sign: +1 },
-    D2:      { nt: 'dopamina',      Ki: 0.55, n: 2, effect: 'exc_gain',    pops: ['striatum', 'cortex_l5'], sign: -1 },
-    '5HT1A': { nt: 'serotonina',    Ki: 0.40, n: 2, effect: 'exc_gain',    pops: ['hippocampus_ca1', 'cortex_l23', 'amygdala_la'], sign: -1 },
-    '5HT2A': { nt: 'serotonina',    Ki: 0.45, n: 2, effect: 'exc_gain',    pops: ['cortex_l5', 'motor_cortex'], sign: +1 },
-    alpha1:  { nt: 'noradrenalina', Ki: 0.40, n: 2, effect: 'exc_gain',    pops: ['cortex_l23', 'cortex_l5', 'thalamus_tc', 'input_sensory'], sign: +1 },
-    alpha2:  { nt: 'noradrenalina', Ki: 0.30, n: 2, effect: 'autoreceptor', pops: ['brainstem_na'], sign: -1 },
-    M1:      { nt: 'acetilcolina',  Ki: 0.40, n: 2, effect: 'exc_gain',    pops: ['cortex_l23', 'cortex_l5', 'hippocampus_ca1', 'hippocampus_ca3'], sign: +1 },
-    GABA_A:  { nt: 'gaba',          Ki: 0.35, n: 2, effect: 'inh_gain',    pops: ['*'], sign: +1 },
-    NMDA_Mg: { nt: 'glutamato',     Ki: 0.40, n: 2, effect: 'plasticity',  pops: ['cortex_l23', 'cortex_l5', 'hippocampus_ca1', 'hippocampus_ca3'], sign: +1 },
+    D1:      { nt: 'dopamina',      Ki: 35, n: 2, effect: 'exc_gain',    pops: ['striatum', 'cortex_l23', 'cortex_l5', 'motor_cortex'], sign: +1 },
+    D2:      { nt: 'dopamina',      Ki: 55, n: 2, effect: 'exc_gain',    pops: ['striatum', 'cortex_l5'], sign: -1 },
+    '5HT1A': { nt: 'serotonina',    Ki: 40, n: 2, effect: 'exc_gain',    pops: ['hippocampus_ca1', 'cortex_l23', 'amygdala_la'], sign: -1 },
+    '5HT2A': { nt: 'serotonina',    Ki: 45, n: 2, effect: 'exc_gain',    pops: ['cortex_l5', 'motor_cortex'], sign: +1 },
+    alpha1:  { nt: 'noradrenalina', Ki: 40, n: 2, effect: 'exc_gain',    pops: ['cortex_l23', 'cortex_l5', 'thalamus_tc', 'input_sensory'], sign: +1 },
+    alpha2:  { nt: 'noradrenalina', Ki: 30, n: 2, effect: 'autoreceptor', pops: ['brainstem_na'], sign: -1 },
+    M1:      { nt: 'acetilcolina',  Ki: 40, n: 2, effect: 'exc_gain',    pops: ['cortex_l23', 'cortex_l5', 'hippocampus_ca1', 'hippocampus_ca3'], sign: +1 },
+    GABA_A:  { nt: 'gaba',          Ki: 35, n: 2, effect: 'inh_gain',    pops: ['*'], sign: +1 },
+    NMDA_Mg: { nt: 'glutamato',     Ki: 40, n: 2, effect: 'plasticity',  pops: ['cortex_l23', 'cortex_l5', 'hippocampus_ca1', 'hippocampus_ca3'], sign: +1 },
 });
 
 export class NeuromodField {
@@ -64,11 +68,14 @@ export class NeuromodField {
         this.occupancy = Object.create(null);
     }
 
-    /** Fija la concentración TÓNICA (normalmente desde NTKinetics). */
+    /**
+     * Fija la concentración TÓNICA en nM (clamp 0..100), desde NTKinetics.
+     * [PR-3 / T2.2] Antes: clamp 0..1 → saturaba a 1.0 con bio/100.
+     */
     setTonic(map) {
         for (const k in map) {
             const v = Number(map[k]);
-            if (Number.isFinite(v)) this.tonic[k] = Math.max(0, Math.min(1, v));
+            if (Number.isFinite(v)) this.tonic[k] = Math.max(0, Math.min(100, v));
         }
     }
 

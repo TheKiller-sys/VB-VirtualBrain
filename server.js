@@ -51,6 +51,12 @@ import { TUNING, ADAPTIVE_TUNING, tuning } from './src/config/tuning.js';
 import { IntentClassifier } from './src/conversation/IntentClassifier.js';
 import { conversationManager } from './src/conversation/ConversationManager.js';
 import { responseGenerator } from './src/conversation/ResponseGenerator.js';
+// [PR-2 / T1.1] Piezas de tools para registro como módulos.
+import { toolDispatcher, toolSelector, toolMemory } from './src/core/tools/index.js';
+import { toolIntentDetector } from './src/core/tools/ToolIntentDetector.js';
+// [PR-10 / T9.2-T9.3] Gate único + router de acción (autonomía instrumental)
+import { actionGate } from './src/core/ActionGate.js';
+import { actionRouter } from './src/core/ActionRouter.js';
 import './src/modules/APIControlCenter.js';
 
 // ============================================================
@@ -5777,6 +5783,19 @@ async function startBrain() {
     systemCore.registerModule('locationAwareness', locationAwareness);
     systemCore.registerModule('locationCuriosity', locationCuriosity);
     console.log('📍 LocationAwareness + LocationCuriosity registrados');
+
+    // ============================================================
+    // [PR-2 / T1.1] Registrar las piezas de tools como módulos.
+    // VolitionEngine.js:884 hacía modules.get('toolDispatcher') → undefined.
+    // ============================================================
+    systemCore.registerModule('toolDispatcher',     toolDispatcher);
+    systemCore.registerModule('toolSelector',       toolSelector);
+    systemCore.registerModule('toolMemory',         toolMemory);
+    systemCore.registerModule('toolIntentDetector', toolIntentDetector);
+    // [PR-10 / T9.2-T9.3] gate único + router de acción
+    systemCore.registerModule('actionGate', actionGate);
+    systemCore.registerModule('actionRouter', actionRouter);
+    console.log('🛠️ Tools registrados (dispatcher/selector/memory/intentDetector) + ActionGate/ActionRouter');
 
     if (systemCore.modules.has('userReasoner')) {
         console.log('👤 UserReasoner auto-registrado por el módulo');

@@ -1094,17 +1094,52 @@ export class SleepSystem {
         if (now - this._lastDeepConsolidationAt < intervalMs) return;
         this._lastDeepConsolidationAt = now;
 
+        // [PR-9 / T8.3] La consolidación de fase profunda deja de ser un boost
+        // numérico suelto: se DERIVA de los engramas que el sustrato ha
+        // reproducido realmente (replay SWR + EngramStore, ya existentes).
+        // Si no hay replays, no se inventa consolidación.
+        let replayedEngrams = 0;
+        let replayedNeurons = 0;
+        try {
+            const sub = systemCore.neuralArchitect?.substrate;
+            const store = sub?.engramStore;
+            if (store && Array.isArray(store.engrams)) {
+                for (const e of store.engrams) {
+                    if ((e.replays ?? 0) > 0) {
+                        replayedEngrams++;
+                        replayedNeurons += (e.ca3?.length ?? 0);
+                    }
+                }
+                this._lastReplayStats = {
+                    at: now,
+                    engramCount: store.engrams.length,
+                    replayedEngrams,
+                    replayedNeurons,
+                };
+            }
+        } catch (_) {}
+
         try {
             const mem = systemCore.modules.get('memory');
             if (mem?.applyModulation) {
                 const boost = tuning('sleepSystem.deepConsolidationBoost', 3);
                 const confidenceBoost = tuning('sleepSystem.deepConsolidationConfidenceBoost', 2);
-                mem.applyModulation({
-                    consolidacion: +boost,
-                    confianzaMemoria: +confidenceBoost,
-                    _internal: true,
-                    _source: 'SleepDeepConsolidation',
-                });
+
+                // [PR-9 / T8.3] consolidación proporcional al replay real.
+                // Antes: boost fijo 3 aunque no se hubiera reproducido nada.
+                const replayFactor = replayedEngrams > 0
+                    ? Math.min(1, replayedEngrams / 5)
+                    : 0;
+
+                if (replayFactor > 0) {
+                    mem.applyModulation({
+                        consolidacion: +(boost * replayFactor).toFixed(3),
+                        confianzaMemoria: +(confidenceBoost * replayFactor).toFixed(3),
+                        _internal: true,
+                        _source: 'SleepDeepConsolidation',
+                        _engrams: replayedEngrams,
+                    });
+                }
             }
         } catch (_) {}
 

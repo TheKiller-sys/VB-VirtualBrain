@@ -342,8 +342,68 @@ export class WorkingMemory2 {
         return slot;
     }
 
+    // [PR-9 / T8.1] Gating oscilatorio: el LFP publica admissionGain ∈ [0,1]
+    // (theta-gamma coupling). Antes la banda se calculaba y NADIE la consumía.
+    // [PR-9 / T8.2] BumpAttractor conectado de verdad.
+    // Antes: NeuralSubstrate ejecutaba bumpWM.step(dt) y WM2 no lo leía
+    // (el hallazgo F11 quedaba abierto). Ahora cada slot tiene un índice
+    // en el anillo de 64 y su persistencia se LEE del bump real.
+    _bumpOf(slotId) {
+        try {
+            const sub = systemCore.neuralArchitect?.substrate;
+            const bump = sub?.bumpWM;
+            if (!bump) return null;
+            const idx = Math.abs(this._hashSlotId(slotId)) % bump.size;
+            return { bump, idx };
+        } catch (_) { return null; }
+    }
+
+    _hashSlotId(id) {
+        let h = 0;
+        const s = String(id ?? '');
+        for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+        return h;
+    }
+
+    /** Escribe el bump del slot en el anillo del sustrato. */
+    _bumpOnLoad(slot) {
+        const b = this._bumpOf(slot?.id);
+        if (!b) return;
+        const strength = Math.max(0.2, Math.min(1, slot.importance ?? 0.5));
+        if (typeof b.bump.inject === 'function') {
+            b.bump.inject(b.idx, strength, 2);
+        }
+    }
+
+    /** Persistencia real del slot según el bump del sustrato (0..1). */
+    bumpPersistence(slotId) {
+        const b = this._bumpOf(slotId);
+        if (!b) return null;
+        const r = b.bump.r;
+        if (!r || b.idx >= r.length) return null;
+        return +Math.max(0, Math.min(1, r[b.idx])).toFixed(4);
+    }
+
+    _admissionGain() {
+        try {
+            const sub = systemCore.neuralArchitect?.substrate;
+            // [PR-9 / T8.1-FIX] en el sustrato, no colgado del Map activity
+            const g = sub?.admissionGain;
+            if (Number.isFinite(g)) return Math.max(0, Math.min(1, g));
+        } catch (_) {}
+        return 1;   // sin sustrato no se penaliza (compatibilidad)
+    }
+
     load(situation, symbols) {
         if (!this._initialized) return { loaded: 0 };
+
+        // [PR-9 / T8.1] La admisión se modula por la ganancia oscilatoria.
+        const gain = this._admissionGain();
+        this._lastAdmissionGain = gain;
+        if (gain < 1 && Math.random() > gain) {
+            this.metrics.gatedOut = (this.metrics.gatedOut || 0) + 1;
+            return { loaded: 0, gatedOut: true, gain };
+        }
 
         const loaded = [];
         let situationSlot = null;
@@ -456,6 +516,9 @@ export class WorkingMemory2 {
         const slot = new Slot(spec);
         this.slots.set(slot.id, slot);
         this.metrics.slotsCreated++;
+
+        // [PR-9 / T8.2] el slot queda escrito como bump en el anillo del sustrato
+        this._bumpOnLoad(slot);
 
         try {
             systemCore.dispatchEvent('wm2_slot_created', {
@@ -1023,6 +1086,12 @@ export class WorkingMemory2 {
                 attention: +s.attention.toFixed(2),
             })),
             metrics: { ...this.metrics },
+            // [PR-9 / T8.1-T8.2] gating oscilatorio + persistencia real del bump
+            admissionGain: this._lastAdmissionGain ?? null,
+            bumps: [...this.slots.values()].slice(0, 5).map(s => ({
+                id: s.id,
+                persistence: this.bumpPersistence(s.id),
+            })),
             lastOperation: this.trace.length > 0
                 ? this.trace[this.trace.length - 1].toJSON()
                 : null,

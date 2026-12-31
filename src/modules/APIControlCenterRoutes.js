@@ -3,7 +3,6 @@
 // Endpoints HTTP del APIControlCenter
 // ============================================================
 // Se monta desde server.js con:
-//   import { registerAPIControlCenterRoutes } from './src/modules/APIControlCenterRoutes.js';
 //   registerAPIControlCenterRoutes(app, { requireAdmin });
 //
 // Endpoints:

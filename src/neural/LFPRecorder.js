@@ -171,8 +171,26 @@ export class LFPRecorder {
         // ---- PAC real (MRL + nulo empírico) ----
         const pacRes = this._computePAC(chrono, N, df);
 
+        // [PR-9 / T8.1] GATING OSCILATORIO REAL.
+        // Antes la banda se guardaba en oscillationDirector.band y NINGÚN
+        // consumidor la leía. Aquí se deriva una ganancia de admisión
+        // (theta-gamma coupling) que WM2 y ConsciousnessSystem consumen.
+        //   theta relativo alto  → ventana de admisión abierta
+        //   PAC real (MRL>nulo)  → acoplamiento → más admisión
+        const thetaRel = +(bands.theta / total).toFixed(4);
+        const coupled = pacRes.mrl > pacRes.null;
+        const admissionGain = +Math.max(0, Math.min(1,
+            0.20
+            + Math.min(0.40, thetaRel * 2.0)
+            + (coupled ? 0.25 : 0)
+            + (dominant === 'theta' ? 0.15 : 0)
+        )).toFixed(4);
+
         this.last = {
             dominant,
+            admissionGain,
+            thetaRel,
+            thetaGammaCoupled: coupled,
             bands: bandsNorm,
             bandDensity: densityNorm,
             gammaPower: +bands.gamma.toFixed(4),

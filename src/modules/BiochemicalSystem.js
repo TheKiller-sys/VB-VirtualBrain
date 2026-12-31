@@ -27,6 +27,7 @@
 
 import { systemCore } from '../core/SystemCore.js';
 import { tuning } from '../config/tuning.js';
+import { NM_KEYS } from '../config/units.js';
 
 // ============================================================
 // SATURACIÓN ORGÁNICA — hardMax a 100
@@ -1560,8 +1561,8 @@ export class BiochemicalSystem {
         if (!snapshot?.synaptic) return;
         this._receptorAvailability = snapshot.receptorAvailability || {};
         this._releaseGain = snapshot.releaseGain || {};
-        const NT_FIELDS = ['dopamina', 'serotonina', 'noradrenalina'];
-        for (const f of NT_FIELDS) {
+        // [PR-3 / T2.3] Proyección declarada: los 6 NT de NM_KEYS, no sólo 3.
+        for (const f of NM_KEYS) {
             if (typeof snapshot.synaptic[f] === 'number') {
                 this.state[f] = snapshot.synaptic[f];
             }
@@ -1579,6 +1580,11 @@ export class BiochemicalSystem {
         const isInternal = mod._internal === true;
         const inhibitory = systemCore.modules?.get?.('inhibitory');
         const gain = inhibitory?.getGainFactor?.() ?? 1.0;
+        // [PR-3 / T2.5] flag chemistry.v2: los deltas de los 6 NT no se suman
+        // a state (donde softMax 70 los recortaba antes de llegar al sustrato);
+        // se acumulan en __pendingRelease y NeuralArchitect los inyecta en
+        // NTKinetics como applyRelease/applyModulation.
+        const routeToKinetics = tuning('chemistry.v2', false) === true;
 
         for (const k of Object.keys(mod)) {
             if (k === '__noise' || k === '_internal' || k === '_source') continue;
@@ -1588,6 +1594,12 @@ export class BiochemicalSystem {
             let change = mod[k];
             if (!Number.isFinite(change)) continue;
             if (isNoise && !isInternal) change *= gain;
+
+            if (routeToKinetics && NM_KEYS.includes(k)) {
+                if (!this.__pendingRelease) this.__pendingRelease = {};
+                this.__pendingRelease[k] = (this.__pendingRelease[k] || 0) + change;
+                continue;
+            }
 
             this.state[k] += change;
         }

@@ -389,17 +389,22 @@ export class VolitionEngine {
             } catch (_) {}
 
             if (curiosityLevel > 0.05 && motivationalIntensity > 0.2) {  // [FIX] umbral bajado para generar use_tool
+                // [PR-10 / T9.5] Nombres REALES del catálogo. Antes: 'serper_search'
+                // y 'newsapi' no existían (=> toolAvailable siempre false, guard
+                // silencioso). Ahora: web_search / get_news, que sí están.
+                // Además se quitan los params plantilla ('something interesting'):
+                // el texto lo rellena el ActionRouter a partir del deseo.
                 const toolMap = {
-                    'curiosidad':  { tool: 'serper_search',     params: { query: 'something interesting' } },
-                    'exploracion': { tool: 'serper_search',     params: { query: 'something interesting' } },
-                    'social':      { tool: 'newsapi',           params: { category: 'technology' } },
-                    'conexion':    { tool: 'newsapi',           params: { category: 'technology' } },
-                    'aprendizaje': { tool: 'wikipedia_summary', params: { topic: 'something to learn' } },
-                    'autonomia':   { tool: 'serper_search',     params: { query: 'something to explore autonomously' } },
-                    'significado': { tool: 'wikipedia_summary', params: { topic: 'something meaningful' } },
-                    'logro':       { tool: 'serper_search',     params: { query: 'how to achieve something' } },
-                    'poder':       { tool: 'newsapi',           params: { category: 'technology' } },
-                    'pertenencia': { tool: 'newsapi',           params: { category: 'technology' } },
+                    'curiosidad':  { tool: 'web_search' },
+                    'exploracion': { tool: 'web_search' },
+                    'social':      { tool: 'get_news' },
+                    'conexion':    { tool: 'get_news' },
+                    'aprendizaje': { tool: 'wikipedia_summary' },
+                    'autonomia':   { tool: 'web_search' },
+                    'significado': { tool: 'wikipedia_summary' },
+                    'logro':       { tool: 'web_search' },
+                    'poder':       { tool: 'get_news' },
+                    'pertenencia': { tool: 'get_news' },
                 };
                 const choice = toolMap[drive] || toolMap['curiosidad'];
 
@@ -410,12 +415,22 @@ export class VolitionEngine {
                     toolAvailable = available.some(t => t.name === choice.tool && t.configured !== false);
                 } catch (_) {}
 
+                // [PR-10 / T9.5] el no-uso ya no es silencioso
+                if (!toolAvailable) {
+                    systemCore.dispatchEvent('volition_tool_unavailable', {
+                        tool: choice.tool, drive, at: Date.now(),
+                    });
+                }
+
                 if (toolAvailable) {
                     candidates.push({
                         type: 'action',
                         action: 'use_tool',
                         tool: choice.tool,
-                        params: choice.params,
+                        // [PR-10 / T9.5] ya no hay params plantilla: el
+                        // ActionRouter rellena los slots desde el deseo real.
+                        params: null,
+                        drive,
                         urgency: 0.4 + (curiosityLevel * 0.3) + (motivationalIntensity * 0.3),
                         rationale: `curiosidad (${curiosityLevel.toFixed(2)}) + motivación (${motivationalIntensity.toFixed(2)})`,
                     });
@@ -881,14 +896,31 @@ export class VolitionEngine {
                 // [IMPULSE] Usar tool (ejecución del "motor de deseo")
                 // ============================================================
                 case 'use_tool': {
+                    // [PR-10 / T9.3] El despacho autónomo pasa por el
+                    // ActionRouter (gate único + slots + consecuencia).
+                    // Antes: tryDispatch directo con rationale plantilla.
+                    const router = systemCore.modules?.get?.('actionRouter')
+                        || systemCore.actionRouter
+                        || null;
                     const toolDispatcher = systemCore.modules.get('toolDispatcher');
-                    if (toolDispatcher && typeof toolDispatcher.tryDispatch === 'function') {
-                        const fakeAn = { toolHints: [candidate.tool] };
-                        const result = await toolDispatcher.tryDispatch(
-                            candidate.rationale || 'autonomous exploration',
-                            fakeAn,
-                            { sessionId: 'autonomous' }
-                        );
+                    const canDispatch = router?.route
+                        ? true
+                        : (toolDispatcher && typeof toolDispatcher.tryDispatch === 'function');
+
+                    if (canDispatch) {
+                        const result = router?.route
+                            ? await router.route({
+                                source: 'volition',
+                                toolName: candidate.tool,
+                                drive: candidate.drive || null,
+                                text: candidate.text || '',
+                                sessionId: 'autonomous',
+                            })
+                            : await toolDispatcher.tryDispatch(
+                                candidate.rationale || 'autonomous exploration',
+                                { toolHints: [candidate.tool] },
+                                { sessionId: 'autonomous' }
+                            );
 
                         const internalAI = systemCore.internalAi || systemCore.internalAI;
                         if (internalAI?.monologue?.record) {

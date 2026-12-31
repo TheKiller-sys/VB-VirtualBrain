@@ -245,16 +245,15 @@ export class AutonomyModule {
 
         // [LEXPROBE-FIX] Declarar _lexProbe ANTES del if(thought)
         let _lexProbe = null;
-        console.log('🔍 [LEXPROBE-DEBUG] entrando, rawText=', (data.rawText || '').slice(0, 60), '| env=', process.env.AUTONOMY_TOOL_USE);
+        // [PR-1 / T1.5] eliminados los dos console.log('[LEXPROBE-DEBUG]') que
+        // filtraban rawText del usuario a los logs (uno por mensaje).
         if (process.env.AUTONOMY_TOOL_USE !== 'false') {
             try {
                 _lexProbe = toolIntentDetector.detect(
                     data.rawText || data.message || data.userMessage || '',
                     { source, context: { intent: data.intent || null } }
                 );
-                console.log('🔍 [LEXPROBE-DEBUG] probe=', JSON.stringify(_lexProbe));
             } catch (e) {
-                console.log('🔍 [LEXPROBE-DEBUG] error=', e.message);
                 this.metrics.detectErrors = (this.metrics.detectErrors || 0) + 1;
             }
         }

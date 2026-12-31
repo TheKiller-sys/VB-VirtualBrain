@@ -637,6 +637,8 @@ class PhysiologicalConsistencyChecker {
             problems.push(...this._compareEmotionalVsNeural(razonamiento, context, neural));
             problems.push(...this._compareCognitiveVsNeural(razonamiento, context, neural));
             problems.push(...this._compareAffectiveVsNeural(razonamiento, context, neural));
+            // [PR-7 / T6.4] referencia latente (coreAffect) en vez de 12 emociones sueltas
+            problems.push(...this._compareCoreAffectVsReported(razonamiento, context));
             problems.push(...this._compareStakesVsFinitude(razonamiento, context));
         }
 
@@ -790,6 +792,56 @@ class PhysiologicalConsistencyChecker {
     // ============================================================
     // [NUEVO V1.5] Check numérico: emotional vs neural
     // ============================================================
+    // [PR-7 / T6.4] Referencia LATENTE (coreAffect) contra lo reportado.
+    // Sustituye la comparación de 12 emociones sueltas por una sola referencia
+    // de 3 componentes, y publica el error para que MetaLearner lo consuma.
+    _compareCoreAffectVsReported(razonamiento, context) {
+        const problems = [];
+        let emoSystem = null;
+        try { emoSystem = systemCore.modules?.get?.('emotional'); } catch (_) {}
+        const core = emoSystem?.coreAffect;
+        if (!core) return problems;
+
+        const emo = context?.emotionalState || razonamiento?.emotional || null;
+        this._lastCoreAffectError = null;
+        if (!emo) return problems;
+
+        // Normaliza lo reportado al mismo espacio que el latente.
+        const repV = (Number.isFinite(emo.valencia) ? emo.valencia : null)
+                  ?? (((emo.alegria ?? 50) - (emo.tristeza ?? 50)) / 100);
+        const repA = ((emo.ansiedad ?? 0) + (emo.activacion ?? 0.5 * 100)) / 200;
+        const repC = ((emo.dominio ?? 0.5 * 100) + (emo.estabilidad ?? 50)) / 150;
+
+        const e = {
+            valence: +(core.valence - repV).toFixed(4),
+            arousal: +(core.arousal - repA).toFixed(4),
+            control: +(core.control - repC).toFixed(4),
+        };
+        const norm = +(
+            Math.abs(e.valence) + Math.abs(e.arousal) + Math.abs(e.control)
+        ).toFixed(4);
+        this._lastCoreAffectError = { at: Date.now(), e, norm };
+
+        const thr = tuning('vc.coreAffectErrorThreshold', 2.0);
+        if (norm > thr) {
+            problems.push({
+                type: PROBLEM_TYPES.CONTRADICTS_PHYSIOLOGY_EMOTIONAL,
+                severity: Math.min(0.9, tuning('vc.physiologicalNumericSeverity', 0.7)),
+                signal: 'coreAffect',
+                reported: +norm.toFixed(3),
+                substrate: +core.valence.toFixed(3),
+                note: `coreAffect error=${norm} > ${thr} (v=${e.valence} a=${e.arousal} c=${e.control})`,
+            });
+        }
+
+        // Publicar para MetaLearner (hoy lee VC pero no el error de comparación).
+        try {
+            systemCore.dispatchEvent('vc_coreaffect_error', this._lastCoreAffectError);
+        } catch (_) {}
+
+        return problems;
+    }
+
     _compareEmotionalVsNeural(razonamiento, context, neural) {
         const problems = [];
         const emo = context?.emotionalState || razonamiento?.emotional || null;

@@ -17,7 +17,20 @@
     "db:optimize": "node scripts/optimize-db.js",
     "db:export": "node scripts/export-db.js",
     "db:import": "node scripts/import-db.js",
-    "db:monitor": "node scripts/monitor-db.js"
+    "db:monitor": "node scripts/monitor-db.js",
+    "audit:registry": "node scripts/audit-registry.mjs",
+    "audit:modkeys": "node scripts/audit-modkeys.mjs",
+    "test:chemistry": "node scripts/chemistry-covariance.mjs",
+    "test:loop": "node scripts/loop-test.mjs",
+    "test:propagation": "node scripts/propagation-test.mjs",
+    "test:modulation": "node scripts/modulation-test.mjs",
+    "calibrate:readout": "node scripts/calibrate-readout.mjs",
+    "soak": "node scripts/soak.mjs",
+    "test:affective": "node scripts/affective-test.mjs",
+    "test:experiential": "node scripts/experiential-rpe-test.mjs",
+    "test:oscillation": "node scripts/oscillation-wm-test.mjs",
+    "test:tools": "node scripts/tool-autonomy-test.mjs",
+    "audit:layers": "node scripts/audit-layers.mjs"
   },
   "dependencies": {
     "express": "^4.18.2",

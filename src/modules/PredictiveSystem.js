@@ -280,7 +280,53 @@ export class PredictiveSystem {
         // [FIX V5.6] Budget multi-modulador
         this._budget = new NeuromodulatorBudgetTracker();
 
+        // [PR-8 / T7.2] RPE de nivel 2 (jerárquico con precisión)
+        this._level2Pred = { bio: 0, emo: 0, cog: 0 };
+        this._lastRPE = { e1: null, e2: null, precision: 1, n2: 0, at: 0 };
+
         this._initialized = false;
+    }
+
+    // ============================================================
+    // [PR-8 / T7.2] NIVEL 2: los agregados predicen el error de nivel 1
+    // ============================================================
+    _updateLevel2RPE(input, rpes) {
+        // e1 = error de nivel 1 por dimensión (bio/emo/cog)
+        const e1 = { bio: 0, emo: 0, cog: 0 };
+        for (const [key, cfg] of Object.entries(MODALITIES)) {
+            const err = this.errors.get(key) ?? 0;
+            e1[cfg.dimension] = (e1[cfg.dimension] ?? 0) + err;
+        }
+        const dims = ['bio', 'emo', 'cog'];
+        const lr2 = tuning('predictive.level2LearningRate', 0.1);
+
+        const e2 = {};
+        let n2raw = 0;
+        for (const d of dims) {
+            e2[d] = +(this._level2Pred[d] - e1[d]).toFixed(6);
+            n2raw += e2[d] * e2[d];
+            // el predictor de nivel 2 aprende del error de nivel 1
+            this._level2Pred[d] = this._level2Pred[d] * (1 - lr2) + e1[d] * lr2;
+        }
+
+        // Precisión: la NA pondera el error de nivel 2 (Friston).
+        const bio = input?.biochemical || {};
+        const naNm = Number.isFinite(bio.noradrenalina) ? bio.noradrenalina : 50;
+        const precision = Math.max(0.1, naNm / 50);
+        const n2 = +(n2raw * precision).toFixed(6);
+
+        this._lastRPE = { e1, e2, precision: +precision.toFixed(3), n2, at: Date.now() };
+
+        // Publicar el error de nivel 2 — lo consume CoherencePressure.
+        try {
+            systemCore.dispatchEvent('rpe_level2', {
+                magnitude: n2,
+                precision: +precision.toFixed(3),
+                e2,
+            });
+        } catch (_) {}
+
+        return this._lastRPE;
     }
 
     async initialize() {
@@ -516,6 +562,16 @@ export class PredictiveSystem {
         }
 
         this.rpePerDimension = rpes;
+
+        // ============================================================
+        // [PR-8 / T7.2] RPE JERÁRQUICO CON PRECISIÓN
+        // ============================================================
+        // Nivel 1: las 13 modalidades (arriba) → vector e1.
+        // Nivel 2: 3 agregados (bio, emo, cog) que PREDICEN e1.
+        //   e2 = pred2 − e1   (error de nivel 2)
+        //   precision = noradrenalina/50   (Friston: la NA pesa el error)
+        //   n2 = ‖e2‖² · precision
+        this._updateLevel2RPE(input, rpes);
 
         // Término neural
         let neuralRPE = 0;

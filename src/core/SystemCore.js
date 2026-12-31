@@ -71,7 +71,8 @@ import { planExecutor } from './PlanExecutor.js';
 
 import NTKinetics from '../modules/NTKinetics.js';
 import PacemakerFiring from '../modules/PacemakerFiring.js';
-// import '../modules/VolitionalThinking.js'; // auto-registra
+// [PR-1 / T1.5] 'volition' se registra explícitamente en el composition root
+// (server.js:751). Comentario de auto-registro eliminado para no confundir.
 
 // [V7.4.4] Módulos de ubicación
 import '../modules/LocationAwareness.js';
@@ -518,6 +519,32 @@ export class SystemCore {
     // ==================== REGISTRO ====================
 
     registerModule(name, module) {
+        // [PR-1 / T0.1] Contrato de módulo verificable.
+        // REQUIRED: métodos sin los que el módulo es "mudo" en el bucle principal.
+        // OPTIONAL: se registra su presencia para diagnóstico (audit-registry.mjs).
+        const REQUIRED = ['getState'];
+        const OPTIONAL = [
+            'initialize', 'update', 'updateSlow', 'exportData', 'importData',
+            'reset', 'applyModulation', 'handleSituation', 'emergencyProtocol',
+        ];
+        const missing = REQUIRED.filter((k) => typeof module?.[k] !== 'function');
+        if (missing.length) {
+            this.logSystem(
+                `⛔ ${name} no cumple contrato: faltan [${missing.join(', ')}]`,
+                'error'
+            );
+        }
+        if (!this._moduleContract) this._moduleContract = new Map();
+        this._moduleContract.set(name, {
+            loaded: true,
+            contractOk: missing.length === 0,
+            missing,
+            has: Object.fromEntries(
+                OPTIONAL.map((k) => [k, typeof module?.[k] === 'function'])
+            ),
+            at: Date.now(),
+        });
+
         if (this.modules.has(name)) {
             this.logSystem(`⚠️ Módulo duplicado, sobreescribiendo: ${name}`, 'warning');
             this._clearModuleListeners(name);
@@ -525,6 +552,15 @@ export class SystemCore {
         this.modules.set(name, module);
         this.logSystem(`Módulo registrado: ${name}`);
         return module;
+    }
+
+    /** [PR-1 / T0.1] Informe del contrato de todos los módulos registrados. */
+    getModuleContractReport() {
+        const out = [];
+        for (const [name, info] of (this._moduleContract || new Map())) {
+            out.push({ name, ...info });
+        }
+        return out;
     }
 
     setDatabase(database) {
@@ -2906,6 +2942,20 @@ _applyNeuralFeedback(results, input) {
     if (aff.excitation > 0.85) safetyFactor = 0.3;
     else if (aff.health < 0.3) safetyFactor = 0.4;
 
+    // [PR-6 / T5.4] GATE ANTI-RUNAWAY — derivada de fear.
+    // Si fear sube más de dDerivClamp en menos de 1 s, se corta la ganancia
+    // al 20 %. Es el precio de amplificar: el lazo ya está roto (PR-5) y el
+    // readout calibrado (PR-4), esto evita la realimentación positiva rápida.
+    const dDerivClamp = Number(tuning('neural.feedback.dDerivClamp', 0.15)) || 0.15;
+    if (Number.isFinite(this._lastFear)) {
+        const dFear = aff.fear - this._lastFear;
+        if (dFear > dDerivClamp && (now - (this._lastFearAt ?? 0)) < 1000) {
+            safetyFactor *= 0.2;
+        }
+    }
+    this._lastFear = aff.fear;
+    this._lastFearAt = now;
+
     const targets = [
         'emotional',
         'cognitive',
@@ -2915,10 +2965,20 @@ _applyNeuralFeedback(results, input) {
         'memory',
     ];
 
+    // [PR-6 / T5.2] Observabilidad obligatoria: "no hay modulación" deja de ser
+    // indistinguible de "módulo ausente" o "método inexistente".
+    if (!this._modKeyAudit) {
+        this._modKeyAudit = { seen: new Set(), unknown: new Set(), noop: new Set() };
+    }
+    if (!this._modSignStreak) this._modSignStreak = {};
+    let applied = 0;
+    const skipped = [];
+
     for (const moduleName of targets) {
         const module = this.modules.get(moduleName);
-        if (!module || typeof module.applyModulation !== 'function') continue;
-        if (module._architecturallyDisabled) continue;
+        if (!module) { skipped.push(`${moduleName}:absent`); continue; }
+        if (module._architecturallyDisabled) { skipped.push(`${moduleName}:disabled`); continue; }
+        if (typeof module.applyModulation !== 'function') { skipped.push(`${moduleName}:no_method`); continue; }
 
         let mod = null;
         try {
@@ -2930,18 +2990,48 @@ _applyNeuralFeedback(results, input) {
                     'warning'
                 );
             }
+            skipped.push(`${moduleName}:error`);
             continue;
         }
 
-        if (!mod) continue;
-        const keys = Object.keys(mod);
-        if (keys.length === 0) continue;
+        if (!mod) { skipped.push(`${moduleName}:null`); continue; }
+        const keys = Object.keys(mod).filter(k => !k.startsWith('_') && mod[k] !== 0);
+        if (keys.length === 0) { skipped.push(`${moduleName}:empty`); continue; }
+
+        // [PR-6 / T5.4] Saturación por signo (por módulo, no global).
+        // 10 ticks consecutivos empujando en el mismo sentido → mitad de ganancia
+        // hasta que el signo cambie. Un solo punto, auditable.
+        const signed = keys.reduce((s, k) => s + (mod[k] > 0 ? 1 : -1), 0);
+        const sign = signed >= 0 ? 1 : -1;
+        let st = this._modSignStreak[moduleName];
+        if (!st || st.sign !== sign) st = this._modSignStreak[moduleName] = { sign, n: 0 };
+        st.n++;
+        if (st.n > 10) {
+            for (const k of keys) mod[k] = +(mod[k] * 0.5).toFixed(5);
+        }
 
         mod._internal = true;
         mod._source = 'NeuralArchitect:affective';
 
+        // [PR-1 / T0.2] Auditoría de claves de modulación.
+        for (const k of keys) {
+            const id = `${moduleName}.${k}`;
+            if (this._modKeyAudit.seen.has(id)) continue;
+            this._modKeyAudit.seen.add(id);
+            const state = module.state;
+            if (state && typeof state === 'object' && state[k] === undefined) {
+                this._modKeyAudit.unknown.add(id);
+                this.logSystem(
+                    `🔍 clave de modulación inexistente: ${id} (descartada)`,
+                    'warning'
+                );
+            }
+        }
+
         try {
-            module.applyModulation(mod);
+            const r = module.applyModulation(mod);
+            if (r === false) this._modKeyAudit.noop.add(moduleName);
+            applied++;
         } catch (err) {
             if (process.env.VERBOSE_LOGS === 'true') {
                 this.logSystem(
@@ -2949,8 +3039,17 @@ _applyNeuralFeedback(results, input) {
                     'warning'
                 );
             }
+            skipped.push(`${moduleName}:throw`);
         }
     }
+
+    this._lastFeedbackStats = {
+        at: now,
+        applied,
+        skipped,
+        safetyFactor: +safetyFactor.toFixed(3),
+        aff: { fear: +(aff.fear ?? 0).toFixed(4), reward: +(aff.reward ?? 0).toFixed(4) },
+    };
 }
 
 processCascade(input, deltaTime) {

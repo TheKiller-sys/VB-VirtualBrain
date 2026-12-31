@@ -81,6 +81,37 @@ class InhibitionMode {
         }
     }
 
+    // [PR-7 / T6.3] Evaluación desde química viva (GABA) + ratio E/I.
+    // Sustituye los umbrales cognitivos literales del evaluate() antiguo.
+    // `gabaSignal` ∈ 0..1 (effectiveSignal('gaba')/100), `ei` = balance E/I.
+    evaluateFromChemistry(gabaSignal, ei, input = {}) {
+        const now = Date.now();
+        if (now - this._lastTransitionAt < this._transitionCooldownMs) return;
+        if (this.current === 'crisis' && now < this.crisisUntil) return;
+
+        const sleep = input?.sleep || {};
+        const esSoñando = sleep.estado === 'sueño_rem';
+
+        let next = 'dreamlike';
+        if (gabaSignal > 0.65) next = 'surgical';
+        else if (gabaSignal > 0.50) next = 'balanced';
+        else if (ei < 0.60) next = 'crisis';
+
+        if (esSoñando && next !== 'crisis') next = 'dreamlike';
+
+        if (next !== this.current) {
+            this._transition(next);
+            if (next === 'crisis') this.crisisUntil = now + 30000;
+        }
+
+        this._lastSignal = {
+            at: now,
+            gabaSignal: +gabaSignal.toFixed(4),
+            ei: +ei.toFixed(4),
+            mode: this.current,
+        };
+    }
+
     _transition(newMode) {
         const old = this.current;
         this.current = newMode;
@@ -375,9 +406,21 @@ export class InhibitorySystem {
         const imbalance = Math.abs(this.state.excitationDrive - this.state.globalInhibition * 2);
         this.state.imbalance = +imbalance.toFixed(3);
 
-        // Evaluar modo
+        // [PR-7 / T6.3] Modo desde GABA real (NTKinetics) + ratio E/I.
+        // Antes: umbrales cognitivos literales (creatividad>70, atencion>80,
+        // carga<40). Ahora la fuente es la química viva (PR-3) y el balance
+        // excitación/inhibición del sustrato (PR-2 T1.4).
+        const kin = systemCore.modules?.get?.('ntKinetics');
+        const gabaNm = kin?.effectiveSignal?.('gaba');
+        const gabaSignal = Number.isFinite(gabaNm) ? gabaNm / 100 : (gaba / 100);
+        this.state.gabaSignal = +gabaSignal.toFixed(4);
+
+        const balance = systemCore.neuralArchitect?.getNeuralBalance?.();
+        const ei = Number.isFinite(balance?.balance) ? balance.balance : 1;
+        this.state.eiBalance = +ei.toFixed(4);
+
         if (this.mode) {
-            this.mode.evaluate(input);
+            this.mode.evaluateFromChemistry(gabaSignal, ei);
         }
 
         // Transformar imbalance si es alto
@@ -552,8 +595,15 @@ export class InhibitorySystem {
         return value * (1 - this.state.globalInhibition * factor);
     }
 
+    // [PR-7 / T6.3] Ganancia de inhibición: monotónica en GABA real.
+    // Antes era `1 - globalInhibition` (constante disfrazada: globalInhibition
+    // apenas se movía). Ahora pesa la señal viva de NTKinetics.
     getGainFactor() {
-        return Math.max(0.3, 1 - this.state.globalInhibition);
+        const gaba = Number.isFinite(this.state.gabaSignal)
+            ? this.state.gabaSignal
+            : (this.state.gabaEquivalent ?? 50) / 100;
+        const inhib = Math.min(1, this.state.globalInhibition * 0.6 + gaba * 0.4);
+        return Math.max(0.3, 1 - inhib);
     }
 
     // ============================================================

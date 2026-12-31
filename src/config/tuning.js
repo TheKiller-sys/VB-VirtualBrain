@@ -573,7 +573,88 @@ export const TUNING = {
     // ================================================================
     // ============ V4.5 — SUSTRATO NEURONAL ==========================
     // ================================================================
+    // ================================================================
+    // [PR-1 / T0.4] Feature flags de química y tools
+    // ================================================================
+    chemistry: {
+        v2: false,           // [PR-3 / T2.5] enrutar deltas de modulación a NTKinetics
+        astrocyteSync: false // [PR-3 / T2.6] astrocito <-> glutamato
+    },
+    tools: {
+        intentsV2: false,
+        gate: false
+    },
+
     neural: {
+        // ================================================================
+        // [PR-1 / T0.4] FEATURE FLAGS ÚNICOS
+        // Todo lo de PR-3..PR-6 se puede apagar sin revertir código.
+        // ================================================================
+        feedback: {
+            // [PR-6 / T5.1] v2=true → delta = (señal−thr)×peso×gainByModule×gainScale.
+            // Las claves thr/peso viven en src/config/neuralReadout.js (MODULATION).
+            // [PR-6] ENCENDIDO — con el lazo roto (PR-5), el readout calibrado
+            // (PR-4, techo p95) y el gate anti-runaway (T5.4). Rollback: false.
+            v2: true,
+            gainScale: 1.0,
+            gainByModule: {
+                emotional:   20,
+                cognitive:   20,
+                biochemical: 12,
+                motor:       14,
+                memory:       8,
+                motivation:  60,   // escala destino 0..1 (peso 0.008 en la tabla)
+                personality:  0.001,
+            },
+            dDerivClamp: 0.15,
+        },
+        readout: {
+            v2: true,   // [PR-4] readout calibrado (log1p + rateRefHz)
+            // [PR-4 / T3.2] ref = máx p50 entre condiciones (reposo / evento /
+            // amenaza) medido por scripts/calibrate-readout.mjs, suelo 0.01 Hz.
+            // Procedencia: docs/calibration-readout.json. NO tecleado a mano.
+            rateRefHz: {"amygdala_ce":0.37214,"vta":0.01,"amygdala_la":0.06823,"brainstem_na":0.19883,"brainstem_5ht":0.01118,"cortex_l23":0.01304,"hippocampus_ca1":0.0143,"motor_cortex":0.05987},
+            // [PR-4 / T3.1-FIX] TECHO de normalización = 2 × p95 EMPÍRICO MÁXIMO
+            // entre condiciones (docs/calibration-readout.json). Con ref=p50 el
+            // techo quedaba en 0.74 Hz para amygdala_ce y la amenaza sostenida
+            // (12.4 Hz) saturaba fear a 1.000 → loop-test C fallaba.
+            // Con este techo: amenaza 12.4 Hz → fear ≈ 0.80; umbral 0.25 con
+            // ~2 Hz. Es la escala de la normalización, no un clamp.
+            rateCeilHz: {"amygdala_ce":24.8708,"vta":3.0656,"amygdala_la":10.9741,"brainstem_na":2.7764,"brainstem_5ht":1.4616,"cortex_l23":6.56,"hippocampus_ca1":28.0322,"motor_cortex":24.5593},
+            log1p: true,
+        },
+        cycleSafe: true,    // [PR-5] true = entrada dedicada (input_*), false = dianas antiguas
+
+        // ================================================================
+        // [PR-4 / T4.2] UNIDADES DE CORRIENTE — mV por tick (dt = 1 ms ⇒ mV/ms)
+        // Antes: sev*4, /100*3, min(4, surprise*3)… números sin unidad repartidos
+        // por _injectExternalCurrents. Aquí quedan nombrados por canal y
+        // calibrables sin tocar código. Los valores por defecto son EXACTAMENTE
+        // los que había escritos a mano (conducta idéntica al migrar).
+        // ================================================================
+        afferentGain: {
+            eventSensory:        4.0,   // eventos de entorno → input_sensory
+            eventAmygdala:       3.0,   // eventos de entorno → amygdala_la
+            eventBrainstemNa:    5.0,   // eventos > 0.7       → brainstem_na
+            dangerAmygdala:      4.0,   // env.peligro         → amygdala_la
+            dangerBrainstemNa:   3.0,   // env.peligro         → brainstem_na
+            rewardVta:           4.0,   // env.recompensas     → vta
+            rewardStriatum:      3.0,   // env.recompensas     → striatum
+            // [PR-5 / T4.1-CAL] Tras romper el lazo la reactividad cayó: con
+            // ganancia 3 (2.4 mV/ms) el estímulo NO superaba el umbral de una
+            // red en reposo silencioso (rateEMA ~1e-19 Hz ⇒ propagation-test
+            // R1/R3/R4/R5 en rojo). El plan autoriza exactamente esto:
+            // "si la respuesta cae bajo 50 % del baseline, se sube la ganancia
+            // de aferencia, NUNCA el umbral del readout".
+            emoMiedo:           30.0,   // emotional.miedo>50  → input_affective
+            emoIra:             30.0,   // emotional.ira>50    → input_affective
+            emoAlegria:          2.0,   // emotional.alegria>60→ vta
+            cogAtencion:         1.5,   // cognitive.atencion>60
+            cogCarga:            2.0,   // cognitive.carga>70
+            motActivacion:       2.5,   // motivation.nivelActivacion>0.5
+            surpriseCortex:      3.0,   // _internalAI.lastSurprise
+            surpriseSensory:     2.0,
+        },
         defaultScale: process.env.NEURAL_SCALE || 'small',
 
         scaleByGenotype: {

@@ -22,9 +22,25 @@ ToolDispatcher.prototype.tryDispatch = async function(txt,an,ctx={}){
   if(!cc||typeof cc.execute!=='function')return{used:false,error:'apiCC_no_disponible'};
   let av=[];try{av=cc.listAvailableTools()||[];}catch(_){}
   const m=new Map(av.map(t=>[t.name,t]));
+  // [PR-10 / T9.7] razón de no-uso TIPIFICADA (antes _ok() descartaba en
+  // silencio y "no hay modulación" era indistinguible de "tool no existe").
   const cands=[];
-  for(const h of an.toolHints){const t=m.get(h);if(t&&this._ok(t))cands.push(t);if(cands.length>=2)break;}
-  if(!cands.length)return{used:false,reason:'no_hint',hints:an.toolHints};
+  const discards=[];
+  for(const h of an.toolHints){
+    const t=m.get(h);
+    if(!t){discards.push({hint:h,reason:'unconfigured'});continue;}
+    if(t.configured===false){discards.push({hint:h,reason:'unconfigured'});continue;}
+    if(t.circuitOpen===true){discards.push({hint:h,reason:'circuit_open'});continue;}
+    cands.push(t);
+    if(cands.length>=2)break;
+  }
+  if(!cands.length){
+    const reason=discards[0]?.reason||'no_hint';
+    this._stats.byReason=this._stats.byReason||{};
+    this._stats.byReason[reason]=(this._stats.byReason[reason]||0)+1;
+    eventBus.emit('tool_not_used',{reason,hints:an.toolHints,at:Date.now()});
+    return{used:false,reason,hints:an.toolHints,discards};
+  }
   for(const tool of cands){
     const f=fillSlots(tool.name,txt,an);
     if(!f.ok){

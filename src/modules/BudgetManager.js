@@ -358,9 +358,7 @@ export class BudgetManager {
 //
 // NO llamar a systemCore.registerModule() de forma síncrona en el
 // nivel superior del módulo. SystemCore.js importa este módulo de
-// forma estática:
-//
-//     import '../modules/BudgetManager.js';
+// forma estática (ver SystemCore.js).
 //
 // En ese momento, el binding `systemCore` de SystemCore.js todavía
 // está en Temporal Dead Zone (la línea `export const systemCore =

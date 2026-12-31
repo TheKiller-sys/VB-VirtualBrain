@@ -25,6 +25,7 @@
 
 import { systemCore } from '../core/SystemCore.js';
 import { tuning } from '../config/tuning.js';
+import { TAU, clamp } from '../config/units.js';
 
 const EMOTIONAL_BASELINES = Object.freeze({
     alegria: 20, tristeza: 10, miedo: 5, ira: 5, asco: 3, sorpresa: 8,
@@ -448,6 +449,72 @@ class InsightBridge {
 }
 
 // ============================================================
+// [PR-7 / T6.1] PROYECCIÓN PROTOTIPO → 28 ETIQUETAS
+// ============================================================
+// Cada etiqueta es un PROTOTIPO en el espacio (valence, arousal, control).
+// Su nivel = baseline + (wv·valence + wa·(arousal−0.3) + wc·(control−0.5))·G.
+// En reposo (valence 0, arousal 0.30, control 0.50) la proyección coincide
+// EXACTAMENTE con el baseline: no hay energía inyectada sin estímulo.
+const LABEL_PROTOTYPES = Object.freeze({
+    alegria:      { v: +1.0, a: +0.30, c: +0.30 },
+    tristeza:     { v: -1.0, a: -0.30, c: -0.40 },
+    miedo:        { v: -0.80, a: +0.90, c: -0.80 },
+    ira:          { v: -0.60, a: +0.80, c: +0.30 },
+    asco:         { v: -0.90, a: +0.40, c:  0.00 },
+    sorpresa:     { v:  0.00, a: +0.80, c: -0.20 },
+    confianza:    { v: +0.70, a: -0.10, c: +0.40 },
+    verguenza:    { v: -0.70, a: +0.50, c: -0.70 },
+    orgullo:      { v: +0.60, a: +0.30, c: +0.70 },
+    culpa:        { v: -0.80, a: +0.20, c: -0.60 },
+    envidia:      { v: -0.50, a: +0.40, c: -0.30 },
+    gratitud:     { v: +0.80, a: +0.10, c: +0.30 },
+    esperanza:    { v: +0.70, a: +0.20, c: +0.20 },
+    aceptacion:   { v: +0.50, a: -0.30, c: +0.30 },
+    frustracion:  { v: -0.70, a: +0.60, c: -0.50 },
+    nostalgia:    { v: -0.10, a: -0.20, c:  0.00 },
+    conexion:     { v: +0.80, a: +0.20, c: +0.20 },
+    soledad:      { v: -0.80, a: -0.10, c: -0.40 },
+    ansiedad:     { v: -0.60, a: +0.80, c: -0.70 },
+    bienestar:    { v: +0.80, a: -0.20, c: +0.40 },
+    depresion:    { v: -1.00, a: -0.50, c: -0.70 },
+    euforia:      { v: +0.90, a: +0.90, c: +0.30 },
+    satisfaccion: { v: +0.70, a: -0.20, c: +0.50 },
+    realizacion:  { v: +0.80, a: +0.10, c: +0.60 },
+    humor:        { v: +0.80, a: +0.30, c: +0.20 },
+    estabilidad:  { v: +0.30, a: -0.50, c: +0.60 },
+    resiliencia:  { v: +0.30, a: -0.20, c: +0.70 },
+    sensibilidad: { v: +0.10, a: +0.30, c: -0.20 },
+});
+
+const AFFECT_GAIN = Object.freeze({ v: 55, a: 45, c: 35 });
+
+/**
+ * Proyecta el estado afectivo latente a las 28 etiquetas.
+ * Puro y determinista: en reposo devuelve los baselines.
+ * @param {{valence:number,arousal:number,control:number}} core
+ * @param {object} [ctx]  { baselines, calmBaseline, calmTargets, profile }
+ */
+export function projectLabels(core, ctx = {}) {
+    const baselines = ctx.baselines || EMOTIONAL_BASELINES;
+    const calm = ctx.calmBaseline === true && ctx.calmTargets ? ctx.calmTargets : null;
+    const val = clamp(Number(core?.valence) || 0, -1, 1);
+    const aro = clamp(Number(core?.arousal) || 0, 0, 1) - 0.30;
+    const ctl = clamp(Number(core?.control) || 0, 0, 1) - 0.50;
+
+    const out = {};
+    for (const key of Object.keys(LABEL_PROTOTYPES)) {
+        const p = LABEL_PROTOTYPES[key];
+        const base0 = baselines[key] ?? 20;
+        const base = calm ? (base0 * 0.3 + calm[key] * 0.7) : base0;
+        const delta = (p.v * val * AFFECT_GAIN.v)
+                    + (p.a * aro * AFFECT_GAIN.a)
+                    + (p.c * ctl * AFFECT_GAIN.c);
+        out[key] = clamp(base + delta, 0, 100);
+    }
+    return out;
+}
+
+// ============================================================
 // EMOTIONAL SYSTEM V8.2
 // ============================================================
 export class EmotionalSystem {
@@ -497,6 +564,17 @@ export class EmotionalSystem {
 
         // [V8.0 — VOLICIÓN]
         this.desiredState = {};
+
+        // [PR-7 / T6.1] AFECTO LATENTE 2D+control.
+        // Las 28 etiquetas dejan de ser 28 números independientes con
+        // baseline a mano: son PROYECCIONES de este estado de 3 componentes.
+        this.coreAffect = { valence: 0, arousal: 0.30, control: 0.50 };
+        this._interoError = 0;
+        this._interoArousal = 0;
+        this._rpe = 0;
+        this._controlEvidence = 0.50;
+        this._context = {};
+        this._lastCoreAffectAt = 0;
     }
 
     get _historyIntervalSec() {
@@ -836,6 +914,9 @@ export class EmotionalSystem {
 
         this._lastSnapshot = { ...this.state };
 
+        // [PR-7 / T6.1] El latente se actualiza PRIMERO: es la causa.
+        this._updateCoreAffect(deltaTime);
+
         this.calculateBiochemicalEmotions(input.biochemical, deltaTime);
         if (input.personality) this.applyPersonalityInfluence(input.personality, deltaTime);
         this.applyCircadianEffects(deltaTime);
@@ -844,6 +925,10 @@ export class EmotionalSystem {
         this.calculateAdvancedEmotions(deltaTime);
 
         this._applyEmotionalCrossInhibition(deltaTime);
+
+        // [PR-7 / T6.1] Las 28 etiquetas se relajan hacia la proyección
+        // del estado latente, cada una con su propia τ.
+        this._applyAffectProjection(deltaTime);
 
         if (this.calmBaseline) {
             this._applyCalmDrift(deltaTime);
@@ -878,6 +963,72 @@ export class EmotionalSystem {
     updateSlow(input, slowDelta) {
         this.processEmotionalRegulation(slowDelta);
         this._criticalCooldown = Math.max(0, this._criticalCooldown - slowDelta);
+    }
+
+    // ============================================================
+    // [PR-7 / T6.1] AFECTO LATENTE — la causa pasa a ser este estado
+    // ============================================================
+    _updateCoreAffect(dt) {
+        const dtSec = Number.isFinite(dt) && dt > 0 ? dt : 0.06;
+
+        // Entradas del latente:
+        //   · error interoceptivo (BodySchema.error().norm)   ← PR-7 T6.2
+        //   · RPE fásico (PredictiveSystem)                   ← PR-8 T7.2
+        //   · evidencia de control (coherencia / coerción)
+        const bodySchema = systemCore.modules?.get?.('bodySchema');
+        const intero = bodySchema?.getInteroceptiveError?.();
+        const norm = Number.isFinite(intero?.norm) ? intero.norm : 0;
+        this._interoError = clamp(norm, 0, 1);
+        // Desviación respecto al cuerpo EN REPOSO (ritmo 0.4, tensión 0.2),
+        // para que el equilibrio sin estímulo sea exactamente arousal = 0.30
+        // y no el valor absoluto del cuerpo (que daría 0.34).
+        const REST_BODY_AROUSAL = 0.4 * 0.7 + 0.2 * 0.3;
+        const bodyArousal = (bodySchema?.bodyState?.ritmo ?? 0.4) * 0.7
+                          + (bodySchema?.bodyState?.tension ?? 0.2) * 0.3;
+        this._interoArousal = clamp(0.30 + (bodyArousal - REST_BODY_AROUSAL), 0, 1);
+
+        const pred = systemCore.modules?.get?.('predictiveSystem');
+        const rpeRaw = pred?._lastRPE?.magnitude ?? pred?._lastRPE?.n2 ?? 0;
+        this._rpe = clamp(Number.isFinite(rpeRaw) ? rpeRaw : 0, -1, 1);
+
+        // Sin estímulo, todo vuelve a {0, 0.30, 0.50}.
+        const T = TAU.coreAffect;
+        const c = this.coreAffect;
+        const dV = (this._interoError * 1.2 + this._rpe - c.valence) / T.valence;
+        const dA = (this._interoArousal + 0.4 * Math.abs(this._rpe) - c.arousal) / T.arousal;
+        const dC = (this._controlEvidence - c.control) / T.control;
+
+        c.valence = clamp(c.valence + dV * dtSec, -1, 1);
+        c.arousal = clamp(c.arousal + dA * dtSec, 0, 1);
+        c.control = clamp(c.control + dC * dtSec, 0, 1);
+        this._lastCoreAffectAt = Date.now();
+
+        return c;
+    }
+
+    /** Proyecta el latente a las 28 etiquetas con su τ propia. */
+    _applyAffectProjection(dt) {
+        const dtSec = Number.isFinite(dt) && dt > 0 ? dt : 0.06;
+        const labels = projectLabels(this.coreAffect, {
+            baselines: EMOTIONAL_BASELINES,
+            calmBaseline: this.calmBaseline,
+            calmTargets: CALM_BASELINE_TARGETS,
+            profile: this.emotionalProfile,
+        });
+        let moved = 0;
+        for (const [k, target] of Object.entries(labels)) {
+            const cur = this.state[k];
+            if (typeof cur !== 'number' || !Number.isFinite(cur)) continue;
+            const tau = TAU.label[k] ?? 120;
+            const a = Math.min(1, dtSec / tau);
+            const next = cur + (target - cur) * a;
+            if (Number.isFinite(next)) {
+                this.state[k] = next;
+                moved++;
+            }
+        }
+        this._lastProjection = { at: Date.now(), labels, moved };
+        return labels;
     }
 
     _applyEmotionalCrossInhibition(dt) {
@@ -1579,6 +1730,12 @@ export class EmotionalSystem {
 
         return {
             ...this.state,
+            // [PR-7 / T6.1] estado latente expuesto (añadido, nada eliminado)
+            coreAffect: {
+                valence: +this.coreAffect.valence.toFixed(4),
+                arousal: +this.coreAffect.arousal.toFixed(4),
+                control: +this.coreAffect.control.toFixed(4),
+            },
             _inhibitionGain: +gain.toFixed(3),
             _modulatedIntensity: +((this.state.intensidad || 0.5) * gain).toFixed(3),
             _emergentEmotions: this.getEmergentEmotions(),

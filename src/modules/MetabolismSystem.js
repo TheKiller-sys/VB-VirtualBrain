@@ -29,6 +29,7 @@
 
 import { systemCore } from '../core/SystemCore.js';
 import { tuning } from '../config/tuning.js';
+import { setpoint } from '../config/setpoints.js';
 
 const CYCLE_DURATION_MS = 60000;
 
@@ -353,6 +354,27 @@ export class MetabolismSystem {
     }
 
     _applyWelfare(input, deltaTime) {
+        // [PR-8 / T7.3] Con setpoints.v2 la recuperación es una dinámica que
+        // converge al set point de ATP, no un subsidio que se dispara al cruzar
+        // un muro. WELFARE_FLOOR/WELFARE_TARGET quedan como fallback.
+        if (tuning('setpoints.v2', true)) {
+            const target = setpoint('metabolic', 'atp', 60);
+            const floor = setpoint('metabolic', 'atpFloor', 25);
+            const dtSec = deltaTime > 0 ? deltaTime : 0.06;
+            if (this.budget >= target) return 0;
+
+            const deficit = target - this.budget;
+            const tau = this.budget < floor ? 15 : 60;   // acelera por debajo del piso
+            const a = Math.min(1, dtSec / tau);
+            const amount = Math.min(deficit, deficit * a + 0.0001);
+            if (amount <= 0) return 0;
+
+            const gained = this.earn(amount, 'welfare_setpoint');
+            this._welfareInjections++;
+            this._welfareTotal += gained;
+            return gained;
+        }
+
         if (this.budget >= WELFARE_FLOOR) {
             if (this._welfareActive && this.budget >= WELFARE_TARGET) {
                 this._welfareActive = false;

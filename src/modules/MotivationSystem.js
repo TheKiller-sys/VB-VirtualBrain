@@ -40,9 +40,13 @@
 
 import { systemCore } from '../core/SystemCore.js';
 import { tuning } from '../config/tuning.js';
+import { setpoint, DRIVE_TAU } from '../config/setpoints.js';
 
 // ============================================================
 // UMBRALES DE SATURACIÓN
+// [deuda] SATURATION_THRESHOLD/FORCED_PULL_THRESHOLD reemplazados por
+// DRIVE_SETPOINTS (T7.3). Se conservan las constantes sólo como fallback
+// de los helpers heredados.
 // ============================================================
 const SATURATION_THRESHOLD = 0.70;
 const SATURATION_HARD = 0.95;
@@ -979,7 +983,13 @@ export class MotivationSystem {
         this.satisfaction.update(input.biochemical, input.emotional, deltaTime);
         this.calculateGeneralMotivation(deltaTime);
         this._applyHomeostasis(deltaTime);
-        this._applyForcedPullDown(deltaTime);
+        // [PR-8 / T7.3] Con setpoints.v2 el clamp de pull-down deja de recortar:
+        // la dinámica converge al set point por realimentación (τ), no por muro.
+        if (tuning('setpoints.v2', true)) {
+            this._applyDriveSetpoints(deltaTime);
+        } else {
+            this._applyForcedPullDown(deltaTime);
+        }
 
         this._snapshotProgress();
 
@@ -1162,6 +1172,36 @@ export class MotivationSystem {
         }
 
         return true;
+    }
+
+    // ============================================================
+    // [PR-8 / T7.3] SET POINTS (reemplaza al clamp de pull-down)
+    // ============================================================
+    // Antes: por encima de 0.90 el drive se recortaba a 0.75 (muro).
+    // Ahora: cada drive converge a su set point con τ propia.
+    //     dDrive/dt = (setpoint − drive)/τ
+    // El estado alto no se recorta: se RELAJA hacia el objetivo.
+    _applyDriveSetpoints(dt) {
+        const dtSec = Number.isFinite(dt) && dt > 0 ? dt : 0.06;
+        let applied = 0;
+
+        for (const k of Object.keys(this.drives)) {
+            const v = this.drives[k];
+            if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+
+            const target = setpoint('drive', k.toUpperCase(), 0.50);
+            const tau = DRIVE_TAU.default;
+            const a = Math.min(1, dtSec / tau);
+            const next = v + (target - v) * a;
+
+            if (Number.isFinite(next)) {
+                this.drives[k] = Math.max(0, Math.min(1, next));
+                applied++;
+            }
+        }
+
+        this._lastSetpointPull = { at: Date.now(), applied, tau: DRIVE_TAU.default };
+        return applied;
     }
 
     // ============================================================
@@ -2281,9 +2321,36 @@ export class MotivationSystem {
         return dom;
     }
 
+    /**
+     * [PR-2 / T1.2] applyModulation — no existía.
+     * SystemCore.js:2920 saltaba el módulo por ausencia de método, así que la
+     * entrada 'motivation' de targets era letra muerta.
+     * Escala: interno (neural feedback) = 1; externo = 0.5.
+     */
+    applyModulation(mod) {
+        if (!mod || typeof mod !== 'object') return false;
+        const scale = mod._internal === true ? 1 : 0.5;
+        if (Number.isFinite(mod.intensidadMotivacional)) {
+            this.nivelActivacion = Math.min(1, (this.nivelActivacion ?? 0) + mod.intensidadMotivacional * scale);
+        }
+        if (Number.isFinite(mod.frustracion)) {
+            this.frustracion = Math.min(1, (this.frustracion ?? 0) + mod.frustracion * scale);
+        }
+        if (Number.isFinite(mod.focoMotivacional)) {
+            this.foco = Math.min(1, (this.foco ?? 0) + mod.focoMotivacional * scale);
+        }
+        this.lastModulation = {
+            at: Date.now(),
+            keys: Object.keys(mod),
+            internal: mod._internal === true,
+        };
+        return true;
+    }
+
     getState() {
         return {
             drives: { ...this.drives },
+            lastModulation: this.lastModulation ?? null,
             state: { ...this.state },
             goals: this.currentGoals.map(g => ({ ...g })),
             satisfactions: this.satisfaction.getProfile(),

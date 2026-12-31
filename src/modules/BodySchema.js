@@ -233,6 +233,93 @@ export class BodySchema {
 
         this._lastUpdateDecayAt = 0;
         this.config = {};
+
+        // [PR-7 / T6.2] Interocepción predictiva.
+        // El cuerpo deja de ser una TABLA bio→región que se lee desde fuera:
+        // ahora hay un estado corporal propio (bodyState), un modelo hacia
+        // adelante (prediction) y un error de predicción (error()).
+        // La emoción consume el ERROR, no el nivel absoluto de cortisol.
+        this.bodyState = { tension: 0.2, temperatura: 0.5, ritmo: 0.4, visceral: 0.2 };
+        this.prediction = { ...this.bodyState };
+        this._lastError = { at: 0, e: { tension: 0, temperatura: 0, ritmo: 0, visceral: 0 }, norm: 0 };
+        this._errorHistory = [];
+    }
+
+    // ------------------------------------------------------------
+    // [PR-7 / T6.2] MODELO HACIA ADELANTE
+    // ------------------------------------------------------------
+
+    /** Deriva esperada (set points del cuerpo) por dimensión. */
+    _target(key) {
+        switch (key) {
+            case 'tension':     return 0.2;
+            case 'temperatura': return 0.5;
+            case 'ritmo':       return 0.4;
+            case 'visceral':    return 0.2;
+            default:            return 0.2;
+        }
+    }
+
+    /** Lee el estado corporal REAL desde la química (proyección declarada). */
+    _readFrom(bio, key) {
+        const b = bio || {};
+        const n = (v, d = 50) => Math.max(0, Math.min(1, (Number(b[v]) || d) / 100));
+        switch (key) {
+            case 'tension':
+                return Math.max(0, Math.min(1,
+                    n('cortisol', 0) * 0.5 + n('adrenalina', 10) * 0.3 +
+                    (1 - n('gaba', 50)) * 0.2));
+            case 'temperatura':
+                return Math.max(0, Math.min(1,
+                    0.5 + (n('noradrenalina', 50) - 0.5) * 0.2 +
+                    (n('oxitocina', 50) - 0.5) * 0.1));
+            case 'ritmo':
+                return Math.max(0, Math.min(1,
+                    n('noradrenalina', 50) * 0.5 + n('adrenalina', 10) * 0.4 +
+                    n('oxigeno', 80) * 0.1));
+            case 'visceral':
+                return Math.max(0, Math.min(1,
+                    n('toxicidad', 0) * 0.5 + (1 - n('serotonina', 50)) * 0.3 +
+                    (1 - n('energia', 70)) * 0.2));
+            default:
+                return 0.2;
+        }
+    }
+
+    /** Avanza el modelo hacia adelante con τ propio por dimensión. */
+    predict(dtSec) {
+        const dt = Number.isFinite(dtSec) && dtSec > 0 ? dtSec : 0.06;
+        const TAU = { tension: 4, temperatura: 20, ritmo: 2, visceral: 30 };
+        for (const k of Object.keys(this.bodyState)) {
+            const tau = TAU[k] ?? 5;
+            const a = Math.min(1, dt / tau);
+            this.prediction[k] = this.bodyState[k] + (this._target(k) - this.bodyState[k]) * a;
+        }
+        return this.prediction;
+    }
+
+    /** Actualiza bodyState desde la química real y devuelve el estado. */
+    sense(bio) {
+        for (const k of Object.keys(this.bodyState)) this.bodyState[k] = this._readFrom(bio, k);
+        return this.bodyState;
+    }
+
+    /** Error interoceptivo normalizado: prediction − bodyState. */
+    error() {
+        const e = {};
+        let norm = 0;
+        for (const k of Object.keys(this.bodyState)) {
+            e[k] = +(this.prediction[k] - this.bodyState[k]).toFixed(4);
+            norm += Math.abs(e[k]);
+        }
+        this._lastError = { at: Date.now(), e, norm: +norm.toFixed(4) };
+        this._errorHistory.push(this._lastError);
+        if (this._errorHistory.length > 120) this._errorHistory.shift();
+        return this._lastError;
+    }
+
+    getInteroceptiveError() {
+        return this._lastError;
     }
 
     async initialize(characterConfig) {
@@ -245,6 +332,12 @@ export class BodySchema {
     update(input, deltaTime) {
         const bio = input.biochemical || {};
         const emo = input.emotional || {};
+
+        // [PR-7 / T6.2] Interocepción: predecir → sentir → error.
+        // El error queda disponible para EmotionalSystem (coreAffect).
+        this.predict(deltaTime);
+        this.sense(bio);
+        this.error();
 
         const bioThreshold = tuning('bodySchema.sensationThreshold', 0.05);
         const emotionThreshold = tuning('bodySchema.emotionIntensityThreshold', 0.15);
@@ -435,6 +528,11 @@ export class BodySchema {
             regionStates: Array.from(this.regions.values())
                 .map(r => r.toJSON())
                 .filter(r => r.intensity > 0.1),
+            // [PR-7 / T6.2] interocepción predictiva
+            bodyState: { ...this.bodyState },
+            prediction: { ...this.prediction },
+            interoceptiveError: this._lastError.norm,
+            interoceptiveErrorVector: { ...this._lastError.e },
         };
     }
 

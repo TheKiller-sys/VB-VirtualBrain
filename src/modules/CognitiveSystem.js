@@ -51,6 +51,8 @@
 //   saturación universal, cross-inhibition cognitiva.
 
 import { systemCore } from '../core/SystemCore.js';
+import { tuning } from '../config/tuning.js';
+import { setpoint } from '../config/setpoints.js';
 
 // ============================================================
 // HELPERS LOCALES
@@ -1760,6 +1762,24 @@ export class CognitiveSystem {
             'monitoreo', 'regulacion', 'iluminacion', 'atencion',
             'concentracion', 'fluidez', 'razonamiento', 'memoriaTrabajo',
         ];
+
+        // [PR-8 / T7.3] Con setpoints.v2 no hay "safe ceiling": cada función
+        // converge a su set point con τ propia. Sustituye al clamp en 75.
+        if (tuning('setpoints.v2', true)) {
+            const dtSec = dt > 0 ? dt : 0.06;
+            for (const field of forcedFields) {
+                const v = this.state[field];
+                if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+                const target = setpoint('cognitive', field, 68);
+                const a = Math.min(1, dtSec / 120);
+                const next = v + (target - v) * a;
+                if (Number.isFinite(next)) {
+                    this.state[field] = Math.max(0, Math.min(100, next));
+                    this._forcedPullsApplied++;
+                }
+            }
+            return;
+        }
 
         for (const field of forcedFields) {
             const v = this.state[field];

@@ -80,6 +80,8 @@ import { LFPRecorder } from '../neural/LFPRecorder.js';
 import { EngramStore } from '../neural/EngramStore.js';
 import { EnergyBudget, Astrocyte } from '../neural/Metabolism.js';
 import { BumpAttractor } from '../neural/AttractorWM.js';
+import { NM_KEYS, nmToMod01, mod01ToNm } from '../config/units.js';
+import { tuning } from '../config/tuning.js';
 
 /** Lee un override numérico de entorno (calibración sin tocar código). */
 function numberFromEnvLocal(name, fallback) {
@@ -102,6 +104,9 @@ const V_INIT      = -65;
 const V_THRESHOLD = 30;
 const V_MIN       = -100;
 const V_MAX       = 40;
+// [PR-8 / T7.1] Potencial de reposo. Antes estaba como literal -65 en tres
+// sitios (el bug del valor absoluto incluido); ahora es una sola constante.
+const V_REST      = -65;
 
 const TAU_STDP_PRE  = 20;
 const TAU_STDP_POST = 20;
@@ -1171,13 +1176,18 @@ export class NeuralSubstrate {
             u[i] = newU;
 
             // --- Actualización neurocientífica (dos canales + asimetría) ---
-            const dist = newV > -65 ? (newV + 65) : -(newV + 65);
-            // Displacer: distancia al reposo normalizada (85mV = escala completa)
-            const displeasure = Math.min(1, dist / 85);
-            // Placer: recompensa por spike (wanting aproximado)
-            const pleasure = fired ? 0.6 : 0.0;
+            // [PR-8 / T7.1] BUG 1 CERRADO: antes `dist` era VALOR ABSOLUTO de la
+            // distancia a −65, así que la hiperpolarización (inhibición GABAérgica
+            // normal, v = −80) daba dist=15 → displeasure=0.18: la inhibición se
+            // contabilizaba como sufrimiento. Ahora SOLO cuenta la despolarización
+            // por encima del reposo.
+            const over = newV - V_REST;
+            const displeasure = over > 0 ? Math.min(1, over / 30) : 0;
             experiential.updatePain(i, displeasure);
-            experiential.updateJoy(i, pleasure);
+            // [PR-8 / T7.1] BUG 2 CERRADO: "joy" ya no es la tasa de disparo
+            // (fired ? 0.6 : 0). El placer es un RPE fásico agregado por población
+            // (T7.2) y se aplica en _applyPhasicReward(), no por neurona.
+            // `fired` se conserva para la traza de experiencia, nada más.
             // Experience: |dV| normalizado (se mantiene igual)
             const absDV = dV > 0 ? dV : -dV;
             expArr[i] = expArr[i] * 0.99 + Math.min(1, absDV / 20) * 0.01;
@@ -1274,7 +1284,26 @@ export class NeuralSubstrate {
                     const region = n2p ? n2p[idx] : null;
                     if (region) this.astrocyte.release(region, 0.05);
                 }
-                this.astrocyte.step(dt);
+                const _spill = this.astrocyte.step(dt);
+
+                // [PR-3 / T2.6] Astrocito ↔ glutamato (opt-in: chemistry.astrocyteSync).
+                // Antes la cabecera de Metabolism.js declaraba que el astrocito
+                // "extiende NTKinetics" y no existía tal unión. Ahora, con el flag
+                // activo, la concentración media de los compartimentos (0..10)
+                // se empuja a NTKinetics en nM (×10 ⇒ 0..100 nM).
+                // Con el flag apagado NO se toca la química (conducta idéntica).
+                try {
+                    const _sync = tuning('chemistry.astrocyteSync', false) === true;
+                    if (_sync && this.astrocyte.compartments.size > 0) {
+                        const kin = globalThis.systemCore?.modules?.get?.('ntKinetics');
+                        if (kin && typeof kin.setConcentration === 'function') {
+                            let sum = 0;
+                            for (const [, v] of this.astrocyte.compartments) sum += v;
+                            const avg = sum / this.astrocyte.compartments.size;
+                            kin.setConcentration('glutamato', Math.min(100, avg * 10));
+                        }
+                    }
+                } catch (_) { /* la sincronía es opcional: nunca rompe el tick */ }
             }
 
             // [F7] memoria de trabajo como bump attractor (persistencia)
@@ -1286,7 +1315,19 @@ export class NeuralSubstrate {
                 if (this._lfpAccumMs >= 500) {
                     this._lfpAccumMs = 0;
                     const spec = this.lfpRecorder.analyze();
-                    if (spec) this.oscillationDirector.band = spec.dominant;
+                    if (spec) {
+                        this.oscillationDirector.band = spec.dominant;
+                        // [PR-9 / T8.1] admissionGain consumible (antes la banda
+                        // se guardaba y nadie la leía). Se expone en activity.
+                        this.admissionGain = Number.isFinite(spec.admissionGain)
+                            ? spec.admissionGain : 0.5;
+                        // [PR-9 / T8.1-FIX] NO colgar propiedades del Map
+                        // `activity`: `Object.values(map)` las devuelve y el
+                        // soak las contaba como NaN (medido: 21 NaN).
+                        // Viven en el sustrato, que es su sitio.
+                        this.thetaGammaCoupled = spec.thetaGammaCoupled === true;
+                        this.thetaRel = spec.thetaRel ?? 0;
+                    }
                 }
             }
 
@@ -1417,15 +1458,19 @@ export class NeuralSubstrate {
         if (this.neuromodField) {
             this._nmUpdateAccumMs += dt;
             if (this._nmUpdateAccumMs >= 50) {
+                // [PR-3 / T2.3] Ruta única: si hay snapshot de NTKinetics se usa
+                // en nM directamente (setTonic ya espera nM, clamp 0..100).
+                // Si no, fallback declarado: mod01 → nM con mod01ToNm.
                 const m = this.modulators;
-                this.neuromodField.setTonic({
-                    dopamina: m.dopamina,
-                    serotonina: m.serotonina,
-                    noradrenalina: m.noradrenalina,
-                    acetilcolina: m.acetilcolina,
-                    gaba: m.gaba,
-                    glutamato: m.glutamato,
-                });
+                if (this._kineticsSource && this._kineticsSnap) {
+                    const tonic = {};
+                    for (const nt of NM_KEYS) tonic[nt] = this._kineticsSnap[nt];
+                    this.neuromodField.setTonic(tonic);
+                } else {
+                    const tonic = {};
+                    for (const nt of NM_KEYS) tonic[nt] = mod01ToNm(m[nt]);
+                    this.neuromodField.setTonic(tonic);
+                }
                 this.neuromodField.decayPhasic(this._nmUpdateAccumMs);
                 this.neuromodField.update();
                 this._nmUpdateAccumMs = 0;
@@ -2245,6 +2290,31 @@ export class NeuralSubstrate {
             }
         }
         this._neuronToPop = arr;
+    }
+
+    /**
+     * [PR-3 / T2.3] RUTA ÚNICA de química.
+     * Recibe el snapshot de NTKinetics (nM, 0..100):
+     *   - alimenta NeuromodField en nM (setTonic espera nM)
+     *   - mantiene el espejo legacy this.modulators en 0..1 (lectores antiguos)
+     *   - marca _kineticsSource = true para que el bucle sepa que hay fuente
+     */
+    applyKineticsSnapshot(snap) {
+        const syn = snap?.synaptic;
+        if (!syn || typeof syn !== 'object') return false;
+        this._kineticsSnap = { ...syn };
+        this._kineticsSource = true;
+        for (const nt of NM_KEYS) {
+            const nm = Number(syn[nt]);
+            if (!Number.isFinite(nm)) continue;
+            this.modulators[nt] = nmToMod01(nm);
+        }
+        if (this.neuromodField) {
+            const tonic = {};
+            for (const nt of NM_KEYS) tonic[nt] = this._kineticsSnap[nt];
+            this.neuromodField.setTonic(tonic);
+        }
+        return true;
     }
 
     setModulators(mods) {

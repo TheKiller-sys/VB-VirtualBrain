@@ -7,14 +7,11 @@
 //   → { wantsTool: true, toolName: "get_weather", args: {city: null}, urgency: 0.7, confidence: 0.85, reason: "keyword_clima" }
 import { toolSelector } from './ToolSelector.js';
 
-// Lista blanca de tools que el sistema puede invocar AUTÓNOMAMENTE.
-// notion_query NO está: puede escribir. Solo lectura.
-const AUTONOMOUS_WHITELIST = Object.freeze(new Set([
-    'get_weather',
-    'get_news',
-    'web_search',
-    'calendar_list_events',
-]));
+// [PR-10 / T9.6] Lista blanca DERIVADA de TOOL_INTENTS (antes: 4 literales
+// de 58 → 6,9 % de cobertura). Sigue sin abrir ninguna tool de escritura:
+// AUTONOMOUS_TOOLS sólo incluye las que tienen autonomous:true.
+import { AUTONOMOUS_TOOLS } from '../../config/toolIntents.js';
+const AUTONOMOUS_WHITELIST = Object.freeze(new Set(AUTONOMOUS_TOOLS));
 
 // Reglas léxicas: [{ tool, patterns: RegExp[], argsExtract?: fn, baseUrgency }]
 // El orden importa: la primera que matchee gana.

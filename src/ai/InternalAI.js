@@ -2420,7 +2420,10 @@ InternalAI.prototype._trySatisfyDesireWithTool = async function(thought, { mood,
         const activeDesire = desireSystem?.getActiveDesire?.();
         if (!activeDesire || (activeDesire.strength ?? 0) < 0.3) return;
 
-        const desireText = this._desireToText(activeDesire);
+        // [PR-10 / T9.5] Estructura, no plantilla. El texto de búsqueda es el
+        // TARGET real del deseo; si no hay target, no se inventa una query.
+        const desire = this._desireToText(activeDesire);
+        const desireText = desire.target;
 
         let toolIntentDetector = systemCore.modules.get('toolIntentDetector');
         let toolDispatcher = systemCore.modules.get('toolDispatcher');
@@ -2432,11 +2435,26 @@ InternalAI.prototype._trySatisfyDesireWithTool = async function(thought, { mood,
         }
         if (!toolIntentDetector || !toolDispatcher) return;
 
-        const det = toolIntentDetector.detect(desireText);
-        if (!det.wantsTool || !det.toolName) return;
+        // [PR-10 / T9.3] Vía preferente: ActionRouter (gate único + slots).
+        const router = systemCore.modules?.get?.('actionRouter') || systemCore.actionRouter || null;
+        let det = null;
+        let result = null;
 
-        const result = await toolDispatcher.tryDispatch(desireText, { toolHints: [det.toolName] }, { sessionId: 'internal' });
-        if (!result.used || !result.ok) return;
+        if (router?.route) {
+            result = await router.route({
+                source: 'desire',
+                drive: desire.drive,
+                text: desireText,
+                sessionId: 'internal',
+            });
+            det = { toolName: result?.toolName || null, wantsTool: !!result?.toolName };
+        } else {
+            det = toolIntentDetector.detect(desireText);
+            if (!det.wantsTool || !det.toolName) return;
+            result = await toolDispatcher.tryDispatch(desireText, { toolHints: [det.toolName] }, { sessionId: 'internal' });
+        }
+
+        if (!result || !result.used || !result.ok) return;
 
         const resultText = (result.result?.text || result.result?.summary || JSON.stringify(result.result || {})).slice(0, 300);
         thought.text = `${String(thought.text).replace(/[.!?]+$/, '')}. Busqué ${det.toolName} y encontré: ${resultText}.`;
@@ -2472,20 +2490,19 @@ InternalAI.prototype._trySatisfyDesireWithTool = async function(thought, { mood,
     }
 };
 
+// [PR-10 / T9.5] _desireToText YA NO PRODUCE PLANTILLAS.
+// Antes: devolvía "Quiero buscar algo interesante" y el sistema buscaba
+// LITERALMENTE "algo interesante". Ahora devuelve estructura
+// {desire, drive, target} y el ActionRouter decide la tool + los slots.
 InternalAI.prototype._desireToText = function(desire) {
-    const type = String(desire.type || desire.name || '').toLowerCase();
-    const target = desire.target || '';
-    const map = {
-        'curiosidad':   `Quiero buscar información sobre ${target || 'algo interesante'}.`,
-        'exploracion':  `Quiero buscar información sobre ${target || 'algo nuevo'}.`,
-        'insight':      `Quiero buscar noticias sobre ${target || 'descubrimientos científicos'}.`,
-        'aprendizaje':  `Quiero buscar información sobre ${target || 'algo que aprender'}.`,
-        'social':       `Quiero buscar noticias sobre ${target || 'conexión social'}.`,
-        'conexion':     `Quiero buscar noticias sobre ${target || 'conexión social'}.`,
-        'aburrimiento': `Quiero buscar algo entretenido sobre ${target || 'cultura'}.`,
-        'autonomia':    `Quiero buscar información sobre ${target || 'algo para explorar'}.`,
+    const drive = String(desire.type || desire.name || '').toUpperCase();
+    const target = String(desire.target || desire.topic || '').trim();
+    return {
+        desire: desire.id || null,
+        drive,
+        target,
+        strength: desire.strength ?? 0,
     };
-    return map[type] || `Quiero buscar información sobre ${target || type}.`;
 };
 
 // === FIN CICLO DESEO → TOOL → MONÓLOGO ===

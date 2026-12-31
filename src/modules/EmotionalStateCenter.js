@@ -1,5 +1,14 @@
 // src/modules/EmotionalStateCenter.js
 // Centro de Estado Emocional: conecta el sustrato del cerebro con el LLM 24/7.
+//
+// [PR-2 / T1.3] Puente al LLM corregido:
+//   - exp.pain / exp.joy son Float32Array (NeuralSubstrate) → se usa
+//     substrate.getAggregate() que devuelve { joy, pain, mood } escalares.
+//   - substrate.health / sleepModeActive / resourcePressure NO existen en el
+//     sustrato: viven en neuralArchitect.state, _sleepModeActive y
+//     neuralArchitect.state.resourcePressure.
+//   - getPromptBlock() nunca serializa TypedArrays.
+// [PR-1 / T1.5] El watchdog ya no mata el proceso con process.exit(1).
 
 import { systemCore } from '../core/SystemCore.js';
 
@@ -11,6 +20,7 @@ class EmotionalStateCenter {
         this._timer = null;
         this._watchdogTimer = null;
         this._watchdogTimeoutMs = 120000;
+        this._restarts = 0;
     }
 
     start() {
@@ -30,27 +40,35 @@ class EmotionalStateCenter {
         try {
             const sc = systemCore;
             if (!sc) return;
-            const substrate = sc.neuralArchitect?.substrate;
-            const mods = substrate?.modulators || {};
-            const exp = substrate?.experiential || {};
-            const pressure = substrate?.resourcePressure || {};
+
+            const arch = sc.neuralArchitect;
+            const substrate = arch?.substrate;
+            const agg = substrate?.getAggregate?.() || {};
+            const ks = sc.modules?.get?.('ntKinetics')?.snapshot?.() || {};
+            const syn = ks.synaptic || {};
+            const bio = sc.modules?.get?.('biochemical')?.state || {};
             const selfCore = sc.selfCore;
+
             this._lastState = {
                 at: Date.now(),
-                dopamina: mods.dopamina ?? 0.5,
-                serotonina: mods.serotonina ?? 0.5,
-                noradrenalina: mods.noradrenalina ?? 0.5,
-                cortisol: mods.cortisol ?? 0.5,
-                oxitocina: mods.oxitocina ?? 0.5,
-                gaba: mods.gaba ?? 0.5,
-                glutamato: mods.glutamato ?? 0.5,
-                mood: exp.mood ?? 0,
-                pain: exp.pain ?? 0,
-                joy: exp.joy ?? 0,
-                health: substrate?.health ?? 0,
-                sleepMode: substrate?.sleepModeActive ?? false,
-                pressure: pressure.pressure ?? 0,
-                pressureStatus: pressure.status ?? 'unknown',
+                // Química en nM (fuente única NTKinetics, PR-3)
+                dopamina: syn.dopamina ?? null,
+                serotonina: syn.serotonina ?? null,
+                noradrenalina: syn.noradrenalina ?? null,
+                gaba: syn.gaba ?? null,
+                glutamato: syn.glutamato ?? null,
+                acetilcolina: syn.acetilcolina ?? null,
+                cortisol: bio.cortisol ?? null,
+                oxitocina: bio.oxitocina ?? null,
+                // Agregados escalares (NO los Float32Array experiencia)
+                mood: Number.isFinite(agg.mood) ? agg.mood : 0,
+                pain: Number.isFinite(agg.pain) ? agg.pain : 0,
+                joy: Number.isFinite(agg.joy) ? agg.joy : 0,
+                health: Number.isFinite(arch?.state?.health) ? arch.state.health : null,
+                sleepMode: arch?._sleepModeActive === true,
+                pressure: Number.isFinite(arch?.state?.resourcePressure?.pressure)
+                    ? arch.state.resourcePressure.pressure : 0,
+                pressureStatus: arch?.state?.resourcePressure?.status ?? 'unknown',
                 selfMood: selfCore?.mood ?? 'unknown',
                 dominantDrive: selfCore?.dominantDrive ?? 'unknown',
                 modulesCount: sc.modules?.size ?? 0,
@@ -64,25 +82,49 @@ class EmotionalStateCenter {
 
     _watchdog() {
         if (this._lastUpdate && Date.now() - this._lastUpdate > this._watchdogTimeoutMs) {
-            console.error('[EmotionalStateCenter] WATCHDOG: estado sin actualizar >2min, forzando reinicio');
-            process.exit(1);
+            console.error('[EmotionalStateCenter] WATCHDOG: estado sin actualizar >2min → reinicio del centro');
+            this._restarts++;
+            try {
+                systemCore.dispatchEvent('esc_watchdog_timeout', {
+                    at: Date.now(),
+                    restarts: this._restarts,
+                });
+            } catch (_) {}
+            this._restart();
         }
+    }
+
+    /** Reinicio suave: limpia timers y re-arranca. Nunca mata el proceso. */
+    _restart() {
+        this.stop();
+        this._lastUpdate = Date.now();
+        this.start();
     }
 
     getPromptBlock() {
         const s = this._lastState;
         if (!s) return '[ESTADO INTERNO: no disponible]';
-        const fmt = (v) => (typeof v === 'number' ? v.toFixed(2) : String(v));
-        return [
+
+        // [T1.3] formateo defensivo: nunca volcar un TypedArray.
+        const fmt = (v) => {
+            if (typeof v === 'number') return Number.isFinite(v) ? v.toFixed(2) : 'n/d';
+            if (v == null) return 'n/d';
+            return String(v).slice(0, 24);
+        };
+
+        const lines = [
             '[ESTADO INTERNO ACTUAL DEL CEREBRO]',
-            `Dopamina: ${fmt(s.dopamina)} · Serotonina: ${fmt(s.serotonina)} · Noradrenalina: ${fmt(s.noradrenalina)}`,
-            `Cortisol: ${fmt(s.cortisol)} · Oxitocina: ${fmt(s.oxitocina)} · GABA: ${fmt(s.gaba)} · Glutamato: ${fmt(s.glutamato)}`,
+            `Dopamina: ${fmt(s.dopamina)} nM · Serotonina: ${fmt(s.serotonina)} nM · Noradrenalina: ${fmt(s.noradrenalina)} nM`,
+            `GABA: ${fmt(s.gaba)} nM · Glutamato: ${fmt(s.glutamato)} nM · Acetilcolina: ${fmt(s.acetilcolina)} nM`,
+            `Cortisol: ${fmt(s.cortisol)} · Oxitocina: ${fmt(s.oxitocina)}`,
             `Mood: ${fmt(s.mood)} (dolor ${fmt(s.pain)}, alegría ${fmt(s.joy)})`,
             `Salud neural: ${fmt(s.health)} · Modo sueño: ${s.sleepMode ? 'ACTIVO (REM)' : 'inactivo'}`,
             `Presión de recursos: ${fmt(s.pressure)} (${s.pressureStatus})`,
-            `Estado SelfCore: ${s.selfMood} · Drive dominante: ${s.dominantDrive}`,
+            `Estado SelfCore: ${fmt(s.selfMood)} · Drive dominante: ${fmt(s.dominantDrive)}`,
             `Módulos activos (${s.modulesCount}): ${s.modules.slice(0, 20).join(', ')}${s.modules.length > 20 ? '...' : ''}`,
-        ].join('\n');
+        ];
+
+        return lines.join('\n');
     }
 
     getState() { return this._lastState; }
